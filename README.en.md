@@ -47,11 +47,9 @@ If you renamed the buds, pick them at the bottom of the same page. If you moved 
 
 ## What has been tested
 
-On real Pixel Buds Pro 2: pairing, auto-connect, battery, the card when the case opens, noise control and multipoint.
+On real Pixel Buds Pro 2: pairing, auto-connect, battery, the card when the case opens, noise control, the eartip fit test and multipoint.
 
 The other settings are written in the same way, but so far they have been tested only on the built-in simulator. The same goes for the find sound and the button that moves the audio to this computer.
-
-The **eartip fit test** has been reworked, but the new version has not been tried on real buds yet. The previous one gave no result.
 
 ## Not included
 
