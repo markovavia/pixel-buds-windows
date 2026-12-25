@@ -1,9 +1,8 @@
 ﻿# Кто издаёт приложение и как оно называется в Microsoft Store.
-# Пока здесь заглушки: пакет с ними собирается и проверяется, но в магазин не примется.
-# Настоящие значения выдаёт Partner Center после выбора названия: Product identity.
+# Значения выдал Partner Center: BudsNook → Product identity. Они не секретные: входят в каждый пакет. Менять их нельзя, магазин сверяет их точь-в-точь.
 @{
-    Name                 = 'Test.BudsTray'          # Package/Identity/Name
-    Publisher            = 'CN=Test'                # Package/Identity/Publisher
-    PublisherDisplayName = 'Test'                   # Package/Properties/PublisherDisplayName
-    DisplayName          = 'Buds Tray'              # выбранное название
+    Name                 = 'MStore.BudsNook'                            # Package/Identity/Name
+    Publisher            = 'CN=C268EA66-D02E-4A19-AE9F-E728D5070EF8'    # Package/Identity/Publisher
+    PublisherDisplayName = 'M Store'                                    # Package/Properties/PublisherDisplayName
+    DisplayName          = 'BudsNook'                                   # занятое название
 }
