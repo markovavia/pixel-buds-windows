@@ -2,9 +2,9 @@
 
 ## pbpctrl
 
-Описание протокола наушников и часть эталонов для тестов взяты из проекта [qzed/pbpctrl](https://github.com/qzed/pbpctrl). Он распространяется по лицензии Apache-2.0 или MIT, здесь использован на условиях MIT.
+Описание протокола наушников, порядок и звук проверки посадки и часть эталонов для тестов взяты из проекта [qzed/pbpctrl](https://github.com/qzed/pbpctrl). Он распространяется по лицензии Apache-2.0 или MIT, здесь использован на условиях MIT.
 
-The protocol description and some of the test vectors come from [qzed/pbpctrl](https://github.com/qzed/pbpctrl), which is dual-licensed under Apache-2.0 or MIT and is used here under the MIT license.
+The protocol description, the steps and the sound of the eartip fit test, and some of the test vectors come from [qzed/pbpctrl](https://github.com/qzed/pbpctrl), which is dual-licensed under Apache-2.0 or MIT and is used here under the MIT license.
 
 ```
 MIT License

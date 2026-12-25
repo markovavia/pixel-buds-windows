@@ -1,5 +1,6 @@
 // Служебные режимы: самопроверка (--selftest), снимки экранов (--render), диагностика Bluetooth (--diag).
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -70,6 +71,19 @@ namespace PixelBuds
         // Эталоны взяты из тестов pbpctrl или собраны вручную по описанию формата, а не посчитаны этим же кодом.
         static void Protocol()
         {
+            Func<float, float, Seal> judge = Controller.Judge;
+            Check("посадка: пороги официального приложения", judge(142, 12) == Seal.Good && judge(200, 40) == Seal.Good && judge(80, 12) == Seal.Loose && judge(201, 12) == Seal.Loose
+                && judge(142, 41) == Seal.Noisy && judge(255, 12) == Seal.Unknown && judge(142, 255) == Seal.Unknown);
+            var bass = new BtAudio.Bass();
+            double peak = 0, least = 0, most = -100;
+            for (int part = 0; part < 100; part++)      // десять секунд кусками по 100 мс; первую секунду звук нарастает
+            {
+                double sum = 0;
+                for (int i = 0; i < 4800; i++) { double v = bass.Next(); sum += v * v; peak = Math.Max(peak, Math.Abs(v)); }
+                double db = 10 * Math.Log10(sum / 4800);
+                if (part >= 10) { least = Math.Min(least, db); most = Math.Max(most, db); }
+            }
+            Check("посадка: звук ровный, без тихих мест и перегрузки", least > -11 && most < -9 && peak < 0.9);
             Check("CRC32", Hdlc.Crc(Encoding.ASCII.GetBytes("test test test"), 14) == 0x235b6a02);
             Check("HDLC: пустой кадр", Hex(Hdlc.Encode(0x010203, 3, new byte[0])) == "7e060809038b3bf7427e");
             Check("HDLC: экранирование", Hex(Hdlc.Encode(0x010203, 3, new byte[] { 5, 6, 7, 0x7d, 0x7e, 0x7f, 0xff })) == "7e060809030506077d5d7d5e7fffe62d17c67e");
@@ -148,9 +162,12 @@ namespace PixelBuds
             var ctl = new Controller(cfg, true);
             string toast = null; ctl.Toast += m => toast = m;
             var notices = new List<string>(); ctl.Notice += notices.Add;
+            FakeBuds.Stuck = true;
             ctl.Start();
             SpinWait.SpinUntil(() => ctl.Ready, 5000);
+            FakeBuds.Stuck = false;
             Check("готов к работе", ctl.Ready);
+            Check("посадка: режим проверки, оставшийся с прошлого раза, выключен", new PbMsg(FakeBuds.Last.Stored(Sid.FitMode)).Int(Sid.FitMode) == 0);
             for (int i = -60; i <= 60; i++) ctl.Set(Sid.Balance, BudsState.BalanceToRaw(i));
             Func<bool> last = () => new PbMsg(FakeBuds.Last.Stored(Sid.Balance)).Int(Sid.Balance) == BudsState.BalanceToRaw(60);
             SpinWait.SpinUntil(last, 5000); Thread.Sleep(100);
@@ -185,9 +202,7 @@ namespace PixelBuds
 
             var x = ctl.ReadExposure().Result;
             Check("дозиметр: старые дни не учтены", x != null && Math.Abs(x.Week - 0.27) < 0.01 && Math.Abs(x.Today - 0.4) < 0.01);
-            var fit = ctl.FitTest(m => { }).Result;
-            Check("посадка: каждый наушник отдельно", fit[0].Valid && fit[0].Fit == 142 && fit[1].Fit == 61);
-            Check("посадка: режим проверки выключен", SpinWait.SpinUntil(() => new PbMsg(FakeBuds.Last.Stored(Sid.FitMode)).Int(Sid.FitMode) == 0, 5000));
+            Fitting(ctl, cfg);
 
             FakeBuds.Last.Battery(18, 40, false); SpinWait.SpinUntil(() => notices.Count == 1, 5000);
             FakeBuds.Last.Battery(17, 40, false); SpinWait.SpinUntil(() => ctl.State.Left.Level == 17, 5000); Thread.Sleep(100);
@@ -195,6 +210,63 @@ namespace PixelBuds
             Check("низкий заряд: по одному уведомлению на 20% и 10%", notices.Count == 2 && notices[1].Contains("9%"));
             Check("кейс помнит последний заряд, когда молчит", ctl.State.Case.Level == 64 && ctl.State.Case.Stale && cfg.Get("case", 0) == 64);
             ctl.Stop();
+        }
+
+        /// Проверка посадки: левый в симуляторе сидит плотно, правый — нет.
+        static void Fitting(Controller ctl, Config cfg)
+        {
+            var got = new ConcurrentDictionary<bool, Seal>();
+            CancellationTokenSource stop = null;
+            Func<Task> begin = () => { got.Clear(); stop = new CancellationTokenSource(); return ctl.FitTest((left, seal) => got[left] = seal, stop.Token); };
+            // Чем кончилась проверка: null — оценками.
+            Func<Task, string> end = t =>
+            {
+                try { return t.Wait(8000) ? null : "зависла"; }
+                catch (AggregateException e) { var x = e.GetBaseException(); return x is OperationCanceledException ? "остановлена" : x is FitException ? "нельзя" : x.ToString(); }
+            };
+            Func<Seal, Seal, bool> both = (left, right) => got.Count == 2 && got[true] == left && got[false] == right;
+            Func<long> mode = () => new PbMsg(FakeBuds.Last.Stored(Sid.FitMode)).Int(Sid.FitMode);
+            Func<bool> normal = () => mode() == 0 && !cfg.Get("fitOpen", true);
+            Action started = () => { SpinWait.SpinUntil(() => mode() == 1, 3000); Thread.Sleep(80); };
+
+            Check("посадка: пока играет другое устройство, не проверяем", end(begin()) == "нельзя" && got.Count == 0);
+            ctl.TakeAudio();
+            SpinWait.SpinUntil(() => !ctl.State.OtherHostPlays, 3000);
+            Check("посадка: наушник в кейсе пропущен, второй проверен", end(begin()) == null && both(Seal.Good, Seal.InCase) && normal());
+            FakeBuds.Last.Battery(86, 92, false);
+            SpinWait.SpinUntil(() => !ctl.State.RightInCase, 3000);
+            Check("посадка: оценка каждого наушника, верен последний результат", end(begin()) == null && both(Seal.Good, Seal.Loose));
+            Check("посадка: режим проверки выключен", normal());
+            FakeBuds.Last.Unworn = 2;
+            Check("посадка: левый не надет, правый всё равно проверен", end(begin()) == null && both(Seal.Unworn, Seal.Loose) && normal());
+            FakeBuds.Last.Unworn = 0;
+            FakeBuds.Last.Hang(true);
+            Check("посадка: прошлая проверка не закончена — начинаем заново", end(begin()) == null && both(Seal.Good, Seal.Loose));
+
+            FakeBuds.Last.FitTime = 60000;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var t1 = begin(); started(); stop.Cancel();
+            Check("посадка: остановка сразу возвращает обычный режим", end(t1) == "остановлена" && clock.ElapsedMilliseconds < 3000 && got.Count == 0 && normal());
+            FakeBuds.Last.FitTime = 300;
+            Check("посадка: после остановки проверяется снова", end(begin()) == null && both(Seal.Good, Seal.Loose));
+            FakeBuds.Last.FitTime = 60000;
+            bool halted = true;
+            for (int i = 0; i < 40; i++) { var t = begin(); Thread.Sleep(i / 2); stop.Cancel(); halted &= end(t) == "остановлена" && normal(); }
+            Check("посадка: остановить можно в любой миг", halted);
+            FakeBuds.Last.FitTime = 300;
+            var t2 = begin(); var t3 = ctl.FitTest((left, seal) => { }, CancellationToken.None);
+            Check("посадка: вторая проверка ждёт первую", end(t2) == null && end(t3) == null && both(Seal.Good, Seal.Loose) && normal());
+
+            // Связь рвётся посреди проверки, как бывает, когда наушники вставляют в уши.
+            var was = FakeBuds.Last;
+            was.FitTime = 60000; var t4 = begin(); started();
+            was.FitTime = 300; was.Close();
+            Check("посадка: связь прервалась — проверка сама началась заново", end(t4) == null && both(Seal.Good, Seal.Loose) && normal() && FakeBuds.Last != was);
+            was = FakeBuds.Last;
+            was.FitTime = 60000; var t5 = begin(); started();
+            was.Close(); stop.Cancel();
+            Check("посадка: связь прервалась, проверку остановили — обычный режим вернула новая связь", end(t5) == "остановлена" && SpinWait.SpinUntil(() => FakeBuds.Last != was && normal(), 3000));
+            SpinWait.SpinUntil(() => ctl.Ready, 3000);
         }
 
         /// Прогоняет решения раз в 2 секунды и возвращает моменты попыток (секунды от начала).
@@ -359,7 +431,7 @@ namespace PixelBuds
             Check("пустое имя не совпадает со всеми", BtAudio.Request(new BtDevice { Address = 1, Name = "" }, true) == -1);
         }
 
-        static IEnumerable<Morph> Buttons(object o)
+        internal static IEnumerable<Morph> Buttons(object o)
         {
             var d = o as DependencyObject;
             if (d == null) yield break;
@@ -404,10 +476,26 @@ namespace PixelBuds
             click("Моно", 0);
             Check("моно", stored(Sid.Mono) == 1);
             click("Проверка посадки", 0);
-            find("Начать проверку", 0).Click();
-            Check("проверка посадки показала оба результата", Pump.Until(() => Texts(fly.Content).Contains("Сидит плотно") && Texts(fly.Content).Contains("Сидит неплотно"), 4000));
+            Func<string, int> times = text => Texts(fly.Content).Count(x => x.Replace('\u00A0', ' ').Contains(text));
+            click("Начать проверку", 0);
+            Check("посадка: играет другое устройство — проверка не началась, и написано почему", Pump.Until(() => times("Не проверен") == 2 && times("Сейчас играет другое устройство") == 1 && find("Начать проверку", 0) != null, 2000));
+            ctl.TakeAudio(); FakeBuds.Last.Battery(86, 92, false);
+            Pump.Until(() => !ctl.State.OtherHostPlays && !ctl.State.RightInCase);
+            FakeBuds.Last.FitTime = 60000;
+            click("Начать проверку", 0);
+            Check("посадка: видно, что проверка идёт и сколько ещё ждать", times("Проверяю…") == 2 && times("Осталось не больше 45 секунд") == 1);
+            click("Остановить", 0);
+            Check("посадка: проверку можно остановить", Pump.Until(() => times("Не проверен") == 2 && find("Начать проверку", 0) != null && find("Начать проверку", 0).IsEnabled, 3000));
+            FakeBuds.Last.FitTime = 100;
+            click("Начать проверку", 0);
+            Check("проверка посадки показала оба результата и совет", Pump.Until(() => times("Сидит плотно") == 1 && times("Сидит неплотно") == 1 && times("поставьте насадку другого размера") == 1, 4000));
+            FakeBuds.Last.FitTime = 60000;
+            click("Начать проверку", 0);
+            bool on = Pump.Until(() => stored(Sid.FitMode) == 1, 2000);
+            click("Назад", 0);
+            Check("посадка: ушли со страницы — проверка остановлена", on && Pump.Until(() => stored(Sid.FitMode) == 0, 3000));
 
-            click("Назад", 0); click("Назад", 0); click("Управление", 0);
+            click("Назад", 0); click("Управление", 0);
             click("Режим звука", 1);
             var hold = new PbMsg(FakeBuds.Last.Stored(Sid.GestureControl)).Msg(Sid.GestureControl);
             Check("удержание: меняется только правый", BudsState.HoldAction(hold, true) == 5 && BudsState.HoldAction(hold, false) == 5);
@@ -509,7 +597,7 @@ namespace PixelBuds
         /// Раскладывает окно так, как оно встало бы на экране с такой высотой рабочей области.
         public static readonly double[] Scales = { 1, 1.25, 1.5, 1.75, 2, 2.25 };
 
-        static void Lay(Flyout f, double height)
+        internal static void Lay(Flyout f, double height)
         {
             var e = (FrameworkElement)f.Content;
             f.Height = height;
@@ -599,6 +687,24 @@ namespace PixelBuds
                 }
                 f.Go("main");
             }
+            var fit = new Flyout(live);
+            fit.Height = 1032; fit.Go("main"); fit.Go("fit"); Lay(fit, 1032);
+            Func<string, Morph> key = name => Buttons(fit.Content).FirstOrDefault(b => AutomationProperties.GetName(b) == name);
+            Action<string, string> stage = (press, until) =>
+            {
+                double top = Place(key(press), (Visual)fit.Content).Top;
+                key(press).Click();
+                bool came = Pump.Until(() => key(until) != null && key(until).IsEnabled, 3000);
+                Pump.For(30);
+                Lay(fit, 1032);
+                rule("проверка посадки: кнопка на каждом шаге на месте", came && Math.Abs(Place(key(until), (Visual)fit.Content).Top - top) < 0.5, press + " → " + until);
+                Rules(fit, "fit, " + press + " → " + until, rule);
+            };
+            stage("Начать проверку", "Начать проверку");        // играет другое устройство
+            live.TakeAudio(); FakeBuds.Last.Battery(86, 92, false);
+            Pump.Until(() => !live.State.OtherHostPlays && !live.State.RightInCase);
+            FakeBuds.Last.FitTime = 60000; stage("Начать проверку", "Остановить"); stage("Остановить", "Начать проверку");
+            FakeBuds.Last.FitTime = 50; key("Начать проверку").Click(); Pump.For(400); Lay(fit, 1032); Rules(fit, "fit, итог", rule);
             live.Stop();
             foreach (var r in wrong) Check(r.Key + (r.Value.Count == 0 ? "" : " — " + r.Value.Count + ": " + string.Join("; ", r.Value.Distinct().Take(6))), r.Value.Count == 0);
         }
@@ -743,8 +849,29 @@ namespace PixelBuds
             lost.Preview(Link.Disconnected, true);
             Shoot(lost, "porcelain", false, dir, "-KeyLost", "main", "link");
             Icons(Path.Combine(dir, "tray.png"));
+            Fitting(live, dir);
             live.Stop();
             return 0;
+        }
+
+        /// Проверка посадки: идёт и закончилась.
+        static void Fitting(Controller ctl, string dir)
+        {
+            Theme.Apply(Skin.All[0], false);
+            ctl.TakeAudio();
+            Pump.Until(() => !ctl.State.OtherHostPlays && !ctl.State.RightInCase);
+            foreach (bool done in new[] { false, true })
+            {
+                FakeBuds.Last.FitTime = done ? 50 : 60000;
+                var f = new Flyout(ctl) { Height = tall };
+                f.Go("main"); f.Go("fit");
+                SelfTest.Lay(f, tall);
+                SelfTest.Buttons(f.Content).First(b => AutomationProperties.GetName(b) == "Начать проверку").Click();
+                Pump.For(300);
+                Save((FrameworkElement)f.Content, (int)f.Width, tall, Path.Combine(dir, "fit-porcelain-" + (done ? "done" : "running") + ".png"));
+                f.Go("main");
+                Pump.For(100);
+            }
         }
 
         static int tall = 1032;

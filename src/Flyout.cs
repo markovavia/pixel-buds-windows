@@ -1,6 +1,8 @@
 // Большое окно: главный экран и вложенные страницы. Размеры берутся из Dim, шрифты — из Typo.
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -701,38 +703,85 @@ namespace PixelBuds
                 Grid.SetColumn(s, i); g.Children.Add(s);
             }
             p.Children.Add(Card(g));
-            string intro = Ui.Glue("Наденьте оба наушника и сядьте в тихом месте. Сыграет ровный звук, и наушники сами измерят, плотно ли прилегают насадки. Звук Windows должен идти на Pixel Buds.");
+            string intro = Ui.Glue("Наденьте оба наушника, сядьте в тихом месте и остановите музыку. Заиграет ровный басовый звук средней громкости, и наушники сами измерят, плотно ли прилегают насадки. Это займёт меньше минуты.");
             var how = Ui.Text(intro, Typo.BodyMedium, Theme.OnVariant);
             how.Margin = new Thickness(Dim.Gap, Dim.Pad, Dim.Gap, Dim.Section);
             p.Children.Add(how);
 
-            bool busy = false;
+            CancellationTokenSource run = null;
+            var clock = new System.Diagnostics.Stopwatch();
             Morph start = null;
-            start = Ui.Button("Начать проверку", true, async () =>
+            Action check = async () =>
             {
-                if (busy) return;
-                busy = true; Ui.Enable(start, false); result[0].Text = result[1].Text = "Проверяю…"; how.Text = intro;
+                var seals = new Seal?[2];
+                run = new CancellationTokenSource();
+                result[0].Text = result[1].Text = "Проверяю…";
+                how.MinHeight = how.ActualHeight;       // текст станет короче, а кнопка под ним не должна прыгать
+                Ui.Caption(start, "Остановить"); Ui.Paint(start, false);
+                clock.Restart();
+                Refresh();
+                string then = intro;
                 try
                 {
-                    var res = await ctl.FitTest(m => Ui.Caption(start, m));
-                    for (int i = 0; i < 2; i++)
+                    await ctl.FitTest((left, seal) =>
                     {
-                        var x = res[i];
-                        result[i].Text = !x.Valid ? "Нет результата" : x.Noise > 40 ? "Слишком шумно" : x.Fit > 80 && x.Fit <= 200 ? "Сидит плотно" : "Сидит неплотно";
-                        if (result[i].Text == "Сидит неплотно") how.Text = Ui.Glue("Поправьте наушник, который сидит неплотно, и проверьте ещё раз. Если не помогло, поставьте насадку другого размера.");
-                    }
+                        int i = left ? 0 : 1;
+                        seals[i] = seal;
+                        Dispatcher.BeginInvoke(new Action(() => result[i].Text = SealName(seal)));
+                    }, run.Token);
+                    then = Advice(seals);
                 }
+                catch (OperationCanceledException) { }
+                catch (FitException e) { then = e.Message; }
                 catch (Exception e)
                 {
                     Log.Write("Проверка посадки: " + e.Message);
-                    result[0].Text = result[1].Text = "Не проверен";
                     var x = e as RpcException;
-                    Snack(!ctl.Ready ? "Наушники не подключены" : x != null && x.Status == 9 ? "Сначала наденьте наушники" : "Проверка не удалась");
+                    then = x != null && x.Status == 9 ? "Сначала наденьте наушники." : "Проверка не удалась. Попробуйте ещё раз.";
                 }
-                finally { busy = false; Ui.Caption(start, "Начать проверку"); Refresh(); }
-            }, true);
-            refresh.Add(() => Ui.Enable(start, ctl.Ready && !busy));
+                run = null;
+                for (int i = 0; i < 2; i++) if (seals[i] == null) result[i].Text = "Не проверен";
+                how.Text = Ui.Glue(then);
+                Ui.Caption(start, "Начать проверку"); Ui.Paint(start, true);
+                Refresh();
+            };
+            Action halt = () => { if (run == null) return; run.Cancel(); Ui.Caption(start, "Останавливаю…"); Refresh(); };
+            start = Ui.Button("Начать проверку", true, () => { if (run == null) check(); else halt(); }, true);
+            refresh.Add(() =>
+            {
+                Ui.Enable(start, run == null ? ctl.Ready && ctl.Link == Link.Connected : !run.IsCancellationRequested);
+                if (run == null) return;
+                if (!ctl.Ready) clock.Restart();        // когда связь вернётся, проверка начнётся с начала
+                int left = 45 - (int)clock.Elapsed.TotalSeconds / 5 * 5;
+                how.Text = Ui.Glue(!ctl.Ready ? "Связь с наушниками прервалась. Когда она вернётся, проверка сама начнётся заново." :
+                    left > 0 ? "Сидите спокойно и не закрывайте это окно. Осталось не больше " + left + " секунд." : "Проверка идёт дольше обычного. Не закрывайте это окно.");
+            });
             p.Children.Add(start);
+            leave = halt;       // без окна звук был бы непонятно откуда
+        }
+
+        static string SealName(Seal s)
+        {
+            switch (s)
+            {
+                case Seal.Good: return "Сидит плотно";
+                case Seal.Loose: return "Сидит неплотно";
+                case Seal.Noisy: return "Слишком шумно";
+                case Seal.Unworn: return "Не надет";
+                case Seal.InCase: return "В кейсе";
+                default: return "Нет результата";
+            }
+        }
+
+        /// Что делать после проверки. Советуем одно, самое важное.
+        static string Advice(Seal?[] s)
+        {
+            return s.Contains(Seal.Unworn) ? "Наушник ответил, что он не в ухе. Наденьте оба наушника и проверьте ещё раз." :
+                s.Contains(Seal.Noisy) ? "Измерению помешал шум. Поправьте наушник, остановите музыку, найдите место потише и проверьте ещё раз." :
+                s.Contains(Seal.Loose) ? "Поправьте наушник, который сидит неплотно, и проверьте ещё раз. Если не помогло, поставьте насадку другого размера." :
+                s.Contains(Seal.Unknown) ? "Измерить не получилось. Поправьте наушник, посидите спокойно и проверьте ещё раз." :
+                s.Contains(Seal.InCase) ? "Чтобы проверить и второй наушник, достаньте его из кейса и наденьте." :
+                "Насадки подходят: оба наушника прилегают плотно.";
         }
 
         // --- Слух ---

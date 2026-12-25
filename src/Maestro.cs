@@ -213,10 +213,11 @@ namespace PixelBuds
             lock (gate)
             {
                 if (p.Type == RpcPacket.ServerStream || p.Type == RpcPacket.Response) streams.TryGetValue(key, out stream);
-                if (stream == null && (p.Type == RpcPacket.Response || p.Type == RpcPacket.ServerError) && pending.TryGetValue(key, out tcs)) pending.Remove(key);
+                // Ответ на подписку приходит, когда поток закончился: дальше слушать нечего.
+                if ((p.Type == RpcPacket.Response || p.Type == RpcPacket.ServerError) && pending.TryGetValue(key, out tcs)) { pending.Remove(key); streams.Remove(key); }
             }
-            if (stream != null) { if (p.Payload.Length > 0 || p.Type == RpcPacket.ServerStream) stream(p.Payload); return; }
-            if (p.Type == RpcPacket.ServerError) Log.Write("Ошибка RPC " + p.Method.ToString("x8") + ": " + p.Status);
+            if (stream != null && (p.Payload.Length > 0 || p.Type == RpcPacket.ServerStream)) stream(p.Payload);
+            if (p.Type == RpcPacket.ServerError || p.Status != 0 && tcs == null) Log.Write("Ошибка RPC " + p.Method.ToString("x8") + ": " + p.Status);
             if (tcs == null) return;
             // Продолжения не должны выполняться в потоке чтения.
             if (p.Status == 0 && p.Type == RpcPacket.Response) Task.Run(() => tcs.TrySetResult(p.Payload));
@@ -231,7 +232,7 @@ namespace PixelBuds
             lock (io) io.Write(bytes);
         }
 
-        public async Task<byte[]> Call(uint ch, string svc, string method, byte[] payload)
+        public async Task<byte[]> Call(uint ch, string svc, string method, byte[] payload, int ms = 4000)
         {
             string key = Key(ch, RpcPacket.Hash(svc), RpcPacket.Hash(method));
             SemaphoreSlim turn;
@@ -247,7 +248,7 @@ namespace PixelBuds
                 }
                 // Отправка может ждать радиоканал, поэтому не выполняется в потоке интерфейса.
                 await Task.Run(() => Send(RpcPacket.Request, ch, svc, method, payload)).ConfigureAwait(false);
-                if (await Task.WhenAny(tcs.Task, Task.Delay(4000)).ConfigureAwait(false) != tcs.Task)
+                if (await Task.WhenAny(tcs.Task, Task.Delay(ms)).ConfigureAwait(false) != tcs.Task)
                 {
                     lock (gate) pending.Remove(key);
                     throw new TimeoutException("наушники не ответили");
@@ -263,9 +264,29 @@ namespace PixelBuds
             Send(RpcPacket.Request, ch, svc, method, null);
         }
 
+        /// Слушает поток, который наушники закрывают сами, и заканчивается вместе с ним. Отказ и обрыв связи — исключения.
+        public async Task Listen(uint ch, string svc, string method, Action<byte[]> handler, int ms, CancellationToken stop)
+        {
+            lock (gate) streams[Key(ch, RpcPacket.Hash(svc), RpcPacket.Hash(method))] = handler;
+            try
+            {
+                var end = Call(ch, svc, method, null, ms);
+                using (stop.Register(() => Task.Run(() => Unsubscribe(ch, svc, method)))) await end.ConfigureAwait(false);
+            }
+            finally { Unsubscribe(ch, svc, method); }
+        }
+
+        /// Прекращает слушать поток. Если его конца ждёт Listen, она заканчивается отменой.
         public void Unsubscribe(uint ch, string svc, string method)
         {
-            lock (gate) if (!streams.Remove(Key(ch, RpcPacket.Hash(svc), RpcPacket.Hash(method)))) return;
+            string key = Key(ch, RpcPacket.Hash(svc), RpcPacket.Hash(method));
+            TaskCompletionSource<byte[]> tcs;
+            lock (gate)
+            {
+                if (!streams.Remove(key)) return;
+                if (pending.TryGetValue(key, out tcs)) pending.Remove(key);
+            }
+            if (tcs != null) Task.Run(() => tcs.TrySetCanceled());
             try { Send(RpcPacket.ClientError, ch, svc, method, null, 1); } catch { }
         }
 

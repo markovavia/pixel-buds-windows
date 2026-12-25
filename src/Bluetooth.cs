@@ -216,6 +216,28 @@ namespace PixelBuds
         }
         [ComImport, Guid("28F54685-06FD-11D2-B27A-00A0C9223196"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IKsControl { [PreserveSig] int KsProperty(ref KsProp p, int len, IntPtr data, int dataLen, out int ret); }
+        [ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IAudioClient
+        {
+            void Initialize(int share, uint flags, long buffer, long period, ref WaveFormat f, IntPtr session);
+            void GetBufferSize(out int frames); void GetStreamLatency(out long t); void GetCurrentPadding(out int frames);
+            void IsFormatSupported(int share, ref WaveFormat f, out IntPtr closest); void GetMixFormat(out IntPtr f); void GetDevicePeriod(out long usual, out long least);
+            void Start(); void Stop(); void Reset(); void SetEventHandle(IntPtr h);
+            void GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+        }
+        [ComImport, Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IAudioRenderClient { void GetBuffer(int frames, out IntPtr data); void ReleaseBuffer(int frames, int flags); }
+        [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IAudioEndpointVolume
+        {
+            void RegisterControlChangeNotify(IntPtr n); void UnregisterControlChangeNotify(IntPtr n); void GetChannelCount(out int n);
+            void SetMasterVolumeLevel(float db, IntPtr ctx); void SetMasterVolumeLevelScalar(float v, IntPtr ctx);
+            void GetMasterVolumeLevel(out float db); void GetMasterVolumeLevelScalar(out float v);
+            void SetChannelVolumeLevel(int ch, float db, IntPtr ctx); void SetChannelVolumeLevelScalar(int ch, float v, IntPtr ctx);
+            void GetChannelVolumeLevel(int ch, out float db); void GetChannelVolumeLevelScalar(int ch, out float v);
+            void SetMute(int on, IntPtr ctx); void GetMute(out int on);
+        }
+        [StructLayout(LayoutKind.Sequential, Pack = 2)] struct WaveFormat { public short Tag, Channels; public int Rate, Bytes; public short Block, Bits, Extra; }
         [StructLayout(LayoutKind.Sequential)] struct PropKey { public Guid Fmt; public int Pid; }
         [StructLayout(LayoutKind.Sequential)] struct PropVar { public short Vt, a, b, c; public IntPtr P, Q; }
         [StructLayout(LayoutKind.Sequential)] struct KsProp { public Guid Set; public int Id, Flags; }
@@ -331,6 +353,121 @@ namespace PixelBuds
                 catch (Exception x) { Log.Write("Звук: " + e.Name + " — " + x.Message); }
             }
             return done.Count == 0 ? -1 : sent;
+        }
+
+        /// Звуковой выход наушников, null — не подключён. Гарнитура годится, только если стереовыхода нет совсем: в ней почти нет басов.
+        static IMMDevice Output(BtDevice dev)
+        {
+            var e = BluetoothEndpoints().Where(x => x.State != 4 && Belongs(x, dev)).OrderBy(x => addressInPath.IsMatch(x.Filter) ? 0 : 1).ThenBy(x => x.State).FirstOrDefault();
+            if (e == null || e.State != 1) return null;
+            IMMDevice d; Enumerator.GetDevice(e.Id, out d);
+            return d;
+        }
+
+        static T Open<T>(IMMDevice d)
+        {
+            var iid = typeof(T).GUID;
+            object o; d.Activate(ref iid, 1, IntPtr.Zero, out o);
+            return (T)o;
+        }
+
+        /// Громкость наушников в процентах. false — звук не подключён.
+        public static bool Volume(BtDevice dev, out int percent, out bool muted)
+        {
+            percent = 0; muted = false;
+            var d = Output(dev);
+            if (d == null) return false;
+            var v = Open<IAudioEndpointVolume>(d);
+            float x; int m;
+            v.GetMasterVolumeLevelScalar(out x); v.GetMute(out m);
+            percent = (int)Math.Round(x * 100); muted = m != 0;
+            return true;
+        }
+
+        public static void SetVolume(BtDevice dev, int percent)
+        {
+            var d = Output(dev);
+            if (d != null) Open<IAudioEndpointVolume>(d).SetMasterVolumeLevelScalar(percent / 100f, IntPtr.Zero);
+        }
+
+        /// Ровный звук с сильным басом: неплотная насадка теряет прежде всего низкие частоты, а тихие места мешают измерению.
+        /// Ноты и обертоны как в pbpctrl: с таким звуком проверка посадки подтверждена на Pixel Buds Pro 2.
+        public class Bass
+        {
+            public const int Rate = 48000;
+            static readonly double[] notes = { 82.4, 123.5, 110, 164.8, 146.8, 98, 130.8, 92.5 }, overtones = { 1, 0.16, 0.22, 0.12, 0.1, 0.05 };
+            long n;
+            double phase, freq = notes[0];
+
+            /// Следующая точка звуковой волны, от -1 до 1.
+            public double Next()
+            {
+                double v = 0, fade = Math.Min(1, (double)n / Rate);         // за первую секунду звук нарастает
+                freq += (notes[n++ / (Rate * 3 / 4) % notes.Length] - freq) / (0.005 * Rate);       // ноты сменяются плавно, чтобы не щёлкало
+                phase = (phase + freq / Rate) % 1;
+                for (int i = 0; i < overtones.Length; i++) v += overtones[i] * Math.Sin(2 * Math.PI * phase * (i + 1));
+                return Math.Tanh(v * 1.1) * 0.48 * fade * fade;
+            }
+        }
+
+        /// Играет Bass прямо в наушниках, какой бы выход ни был выбран в Windows.
+        public sealed class Tone : IDisposable
+        {
+            readonly IAudioClient client;
+            readonly IAudioRenderClient render;
+            readonly int size;
+            readonly ManualResetEvent stop = new ManualResetEvent(false);
+            readonly Thread thread;
+
+            public Tone(BtDevice dev) : this(Output(dev)) { }
+
+            Tone(IMMDevice d)
+            {
+                if (d == null) throw new FitException("Звук компьютера не идёт в наушники. Подключите их и проверьте ещё раз.");
+                client = Open<IAudioClient>(d);
+                var f = new WaveFormat { Tag = 1, Channels = 2, Rate = Bass.Rate, Bytes = Bass.Rate * 4, Block = 4, Bits = 16 };
+                client.Initialize(0, 0x88000000, 2000000, 0, ref f, IntPtr.Zero);       // общий режим, буфер 0,2 с; в формат устройства Windows переводит сама
+                client.GetBufferSize(out size);
+                var iid = typeof(IAudioRenderClient).GUID;
+                object o; client.GetService(ref iid, out o);
+                render = (IAudioRenderClient)o;
+                thread = new Thread(Play) { IsBackground = true, Name = "tone", Priority = ThreadPriority.AboveNormal };
+                thread.Start();
+            }
+
+            void Play()
+            {
+                try
+                {
+                    var bass = new Bass();
+                    var wave = new short[size * 2];
+                    double left = 1;        // при остановке звук затихает за 50 мс, без щелчка
+                    for (bool first = true, end = false; left > 0; first = false)
+                    {
+                        int queued; client.GetCurrentPadding(out queued);
+                        int n = size - queued;
+                        for (int i = 0; i < n; i++)
+                        {
+                            if (end) left = Math.Max(0, left - 1 / (0.05 * Bass.Rate));
+                            wave[2 * i] = wave[2 * i + 1] = (short)(bass.Next() * left * 32767);
+                        }
+                        if (n > 0)
+                        {
+                            IntPtr p; render.GetBuffer(n, out p);
+                            Marshal.Copy(wave, 0, p, n * 2);
+                            render.ReleaseBuffer(n, 0);
+                        }
+                        if (first) client.Start();
+                        if (end) Thread.Sleep(20); else end = stop.WaitOne(50);
+                    }
+                    Thread.Sleep(200);      // доигрывает то, что уже в буфере
+                    client.Stop();
+                }
+                catch (Exception e) { Log.Write("Звук для проверки посадки: " + e.Message); }       // обычно пропала связь
+                finally { Marshal.ReleaseComObject(render); Marshal.ReleaseComObject(client); }
+            }
+
+            public void Dispose() { stop.Set(); thread.Join(1500); }
         }
 
         /// Описание для --diag. Ничего не подключает.

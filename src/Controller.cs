@@ -2,7 +2,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
+using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32;
@@ -10,6 +12,12 @@ using Microsoft.Win32;
 namespace PixelBuds
 {
     public enum Link { NoRadio, NotPaired, Disconnected, Connecting, Connected }
+
+    /// Оценка посадки. Unworn — наушник отказался начинать проверку, Unknown — не смог измерить или не ответил.
+    public enum Seal { Unknown, Good, Loose, Noisy, Unworn, InCase }
+
+    /// Проверять посадку нельзя. Текст — для пользователя.
+    public class FitException : Exception { public FitException(string why) : base(why) { } }
 
     public class Controller
     {
@@ -28,10 +36,11 @@ namespace PixelBuds
         public event Action Vanished = delegate { };            // кейс закрыли или связь пропала
 
         volatile MaestroClient client;
+        FakeBuds fake;              // симулятор вместо наушников
         ulong clientAddress;
         volatile bool ready, opening, stop, holdRequested, resumed;
         volatile int openFails;
-        DateTime nextOpen, connectingUntil, manualUntil, nextExposure, attemptAt, seenAt, otherAt;
+        DateTime nextOpen, connectingUntil, manualUntil, nextExposure, nextFitEnd, attemptAt, seenAt, otherAt;
         readonly Presence presence = new Presence();
         volatile bool calling;      // рядом открыли кейс, и мы вызываем наушники из него
         bool arriving, otherAudio, wasShut;
@@ -96,7 +105,9 @@ namespace PixelBuds
             stop = true;
             wake.Set();
             Scanner.Set(false);
+            quit.Cancel();
             StopRing().Wait(1500);
+            fitGate.Wait(2000);         // прерванная проверка посадки возвращает наушники в обычный режим
             var c = client;
             if (c != null) c.Close();
         }
@@ -208,6 +219,7 @@ namespace PixelBuds
                 if (c != null && clientAddress != dev.Address) c.Close();
                 else if (c == null && !opening && now >= nextOpen && !(inside && shut)) OpenClient();
                 if (Ready && now >= nextExposure) { nextExposure = now.AddMinutes(30); CheckExposure(); }
+                if (Ready && now >= nextFitEnd && (Config.Get("fitOpen", true) || Config.Get("fitVolume", -1) >= 0)) { nextFitEnd = now.AddSeconds(15); LeaveFit(); }
             }
             else
             {
@@ -360,7 +372,7 @@ namespace PixelBuds
             MaestroClient c = null;
             try
             {
-                var io = await Task.Run(() => Demo ? (IDuplex)new FakeBuds() : new RfcommLink(dev.Address, RfcommLink.Maestro)).ConfigureAwait(false);
+                var io = await Task.Run(() => Demo ? (IDuplex)(fake = new FakeBuds(fake)) : new RfcommLink(dev.Address, RfcommLink.Maestro)).ConfigureAwait(false);
                 var st = Carry(State);
                 c = new MaestroClient(io, st);
                 bool read = false;
@@ -382,6 +394,7 @@ namespace PixelBuds
                 clientAddress = dev.Address;
                 client = c;
                 await c.Start().ConfigureAwait(false);
+                await EndFit(c).ConfigureAwait(false);      // прошлая проверка посадки могла оборваться вместе со связью
                 ready = true;
                 openFails = 0;
                 Changed();
@@ -406,6 +419,7 @@ namespace PixelBuds
             ready = false;
             var t = DateTime.UtcNow.AddSeconds(4);
             if (t > nextOpen) nextOpen = t;
+            if (Demo && !stop) Task.Delay(200).ContinueWith(x => OpenClient());      // без наушников за связью следить некому
             wake.Set();
             Changed();
         }
@@ -555,55 +569,182 @@ namespace PixelBuds
 
         // --- Проверка посадки ---
 
-        public class FitResult
+        const int FitVolume = 50;       // при тихом звуке наушники находят слишком много шума
+        readonly SemaphoreSlim fitGate = new SemaphoreSlim(1);
+        readonly CancellationTokenSource quit = new CancellationTokenSource();
+        bool fitStuck;                  // наушники не вышли из режима проверки, и об этом уже записано
+
+        /// Пороги официального приложения: прилегание хорошее от 80 до 200, шум не больше 40. 255 — измерить не удалось.
+        public static Seal Judge(float fit, float noise)
         {
-            public float Fit = 255, Noise = 255;
-            public bool Valid { get { return Fit < 255 && Noise < 255; } }
+            return fit >= 255 || noise >= 255 ? Seal.Unknown : noise > 40 ? Seal.Noisy : fit > 80 && fit <= 200 ? Seal.Good : Seal.Loose;
         }
 
-        /// Каждый наушник проверяется отдельно, пока играет звук. Возвращает результаты: левый, правый.
-        public async Task<FitResult[]> FitTest(Action<string> progress)
+        /// Проверяет, плотно ли сидят наушники. Каждый измеряет сам, пока в нём играет звук; done получает оценку, как только она готова (true — левый).
+        /// FitException — проверять нельзя, и в ней сказано почему.
+        public Task FitTest(Action<bool, Seal> done, CancellationToken stop)
+        {
+            return Task.Run(async () =>
+            {
+                await fitGate.WaitAsync(stop);      // прежняя проверка ещё возвращает наушники в обычный режим
+                try { using (var any = CancellationTokenSource.CreateLinkedTokenSource(stop, quit.Token)) await FitRounds(done, any.Token); }
+                finally { RestoreVolume(true); fitGate.Release(); }
+            });
+        }
+
+        async Task FitRounds(Action<bool, Seal> done, CancellationToken stop)
+        {
+            var open = new List<bool> { true, false };      // кто ещё не проверен
+            Action<bool, Seal> say = (left, seal) => { lock (open) open.Remove(left); done(left, seal); };
+            for (int round = 1; ; round++)
+            {
+                var c = client;
+                if (c == null || !ready) throw new FitException("Наушники не на связи. Подключите их и проверьте ещё раз.");
+                Exception error = null;
+                try { await FitRound(c, open, say, stop); }
+                catch (Exception e) { error = e; }
+                await EndFit(c);
+                stop.ThrowIfCancellationRequested();
+                if (error == null) return;
+                bool lost = error is IOException || error is SocketException || error is ObjectDisposedException;
+                if (!lost) ExceptionDispatchInfo.Capture(error).Throw();
+                if (round == 3) throw new FitException("Связь с наушниками всё время прерывается. Сядьте ближе к компьютеру и проверьте ещё раз.");
+                // Когда наушники вставляют в уши, они могут поменяться ролями, и связь на несколько секунд рвётся. Дожидаемся её и звука и начинаем заново.
+                Log.Write("Проверка посадки: " + error.Message + ", начну заново");
+                var until = DateTime.UtcNow.AddSeconds(20);
+                while ((client == null || client == c || !ready || !Audible()) && DateTime.UtcNow < until) await Task.Delay(200, stop);
+            }
+        }
+
+        /// Звук с этого ПК дойдёт до наушников.
+        bool Audible()
+        {
+            int volume; bool muted;
+            var dev = Device;
+            return Demo || dev != null && BtAudio.Volume(dev, out volume, out muted);
+        }
+
+        async Task FitRound(MaestroClient c, List<bool> open, Action<bool, Seal> say, CancellationToken stop)
+        {
+            bool left, right, other;
+            lock (c.State) { left = c.State.LeftInCase; right = c.State.RightInCase; other = c.State.OtherHostPlays; }
+            if (left && right) throw new FitException("Оба наушника лежат в кейсе. Наденьте их и проверьте ещё раз.");
+            if (other) throw new FitException("Сейчас играет другое устройство. Остановите на нём звук и проверьте ещё раз.");
+            if (left && open.Contains(true)) say(true, Seal.InCase);
+            if (right && open.Contains(false)) say(false, Seal.InCase);
+            var sides = open.ToArray();
+            if (sides.Length == 0) return;
+            if (!Demo)
+            {
+                int volume; bool muted;
+                if (!BtAudio.Volume(Device, out volume, out muted)) throw new FitException("Звук компьютера не идёт в наушники. Подключите их и проверьте ещё раз.");
+                if (muted) throw new FitException("Звук наушников выключен в Windows. Включите его и проверьте ещё раз.");
+                Log.Write("Проверка посадки, громкость была " + volume + "%");
+                if (Config.Get("fitVolume", -1) < 0) Config.Set("fitVolume", volume);
+                BtAudio.SetVolume(Device, FitVolume);
+            }
+            using (Demo ? null : new BtAudio.Tone(Device))
+            {
+                await Task.Delay(Demo ? 0 : 1000, stop);        // звук по Bluetooth начинается не сразу
+                Config.Set("fitOpen", true);
+                await c.Write(Sid.FitMode, 1L);
+                await Task.Delay(Demo ? 0 : 1600, stop);        // наушникам нужно время, чтобы перейти в режим проверки
+                var both = new List<Task>();
+                foreach (bool side in sides) both.Add(FitSide(c, side, say, stop));
+                await Task.WhenAll(both);
+            }
+        }
+
+        /// Проверка одного наушника на его собственном канале.
+        async Task FitSide(MaestroClient c, bool left, Action<bool, Seal> say, CancellationToken stop)
         {
             const string svc = "maestro_pw.EartipFitTest";
-            var c = client;
-            if (c == null || !ready) throw new InvalidOperationException("наушники не подключены");
-            var res = new[] { new FitResult(), new FitResult() };
-            using (var tone = new Tone())
+            string who = "Посадка, " + (left ? "левый: " : "правый: ");
+            uint ch = c.SideChannel(left);
+            for (int i = 1; ; i++)
             {
-                await c.Write(Sid.FitMode, 1L);
-                try
-                {
-                    if (!Demo) { tone.Play(); await Task.Delay(1500); }      // звук по Bluetooth начинается не сразу
-                    for (int i = 0; i < 2; i++)
-                    {
-                        bool left = i == 0;
-                        progress(left ? "Проверяю левый…" : "Проверяю правый…");
-                        uint ch = c.SideChannel(left);
-                        var got = new TaskCompletionSource<FitResult>();
-                        c.Subscribe(ch, svc, "SubscribeToResults", d =>
-                        {
-                            var m = new PbMsg(d);
-                            var r = new FitResult { Fit = m.Float(1), Noise = m.Float(2) };
-                            Task.Run(() => got.TrySetResult(r));
-                        });
-                        try
-                        {
-                            await c.Call(ch, svc, "StartTest", null);
-                            if (await Task.WhenAny(got.Task, Task.Delay(15000)) == got.Task) res[i] = got.Task.Result;
-                            await c.Call(ch, svc, "EndTest", null);
-                        }
-                        catch (RpcException e) { Log.Write("Проверка посадки: " + e.Message); }
-                        catch (TimeoutException e) { Log.Write("Проверка посадки: " + e.Message); }
-                        finally { c.Unsubscribe(ch, svc, "SubscribeToResults"); }
-                    }
-                }
-                finally
-                {
-                    Log.Write("Посадка (прилегание/шум): левый " + res[0].Fit + "/" + res[0].Noise + ", правый " + res[1].Fit + "/" + res[1].Noise);
-                    var end = c.Write(Sid.FitMode, 0L).ContinueWith(x => { if (x.Exception != null) Log.Write("Выход из проверки: " + x.Exception.GetBaseException().Message); });
-                }
+                Exception no;
+                try { await c.Call(ch, svc, "StartTest", null, 10000); break; }
+                catch (RpcException e) { no = e; }
+                catch (TimeoutException e) { no = e; }
+                Log.Write(who + "не начал, " + no.Message);
+                // Код 9 — наушник не в ухе или не закончил прошлую проверку. Заканчиваем её и пробуем ещё раз.
+                var refusal = no as RpcException;
+                bool nine = refusal != null && refusal.Status == 9;
+                await FitStop(c, ch);
+                if (i == 2 || !nine) { say(left, nine ? Seal.Unworn : Seal.Unknown); return; }
+                await Task.Delay(Demo ? 0 : 1000, stop);
             }
-            return res;
+
+            // Слушать результат можно, только когда проверка уже идёт. Закончив её, наушник сам закроет поток, и верен последний результат.
+            float fit = 255, noise = 255;
+            int answers = 0;
+            bool ended = false;
+            string how = "закончил";
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                await c.Listen(ch, svc, "SubscribeToResults", d => { var m = new PbMsg(d); fit = m.Float(1); noise = m.Float(2); answers++; }, 40000, stop);
+                ended = true;
+            }
+            catch (RpcException e) { how = "прервал проверку, " + e.Message; }
+            catch (TimeoutException) { how = "не закончил"; }
+            catch (OperationCanceledException) { how = "остановлен"; }
+            Log.Write(who + how + ": " + clock.ElapsedMilliseconds / 1000 + " с, ответов " + answers + ", прилегание " + fit + ", шум " + noise);
+            if (!ended) await FitStop(c, ch);
+            stop.ThrowIfCancellationRequested();
+            say(left, ended ? Judge(fit, noise) : Seal.Unknown);
+        }
+
+        /// Просит наушник закончить проверку. Отказ означает, что она и не шла.
+        static async Task FitStop(MaestroClient c, uint ch)
+        {
+            try { await c.Call(ch, "maestro_pw.EartipFitTest", "EndTest", null); }
+            catch (RpcException) { }
+            catch (TimeoutException) { }
+        }
+
+        /// Возвращает наушники из режима проверки посадки. Не получилось — повторит LeaveFit.
+        async Task EndFit(MaestroClient c)
+        {
+            if (!Config.Get("fitOpen", true)) return;
+            try
+            {
+                await c.Write(Sid.FitMode, 0L).ConfigureAwait(false);
+                Config.Set("fitOpen", false);
+                fitStuck = false;
+                Log.Write("Режим проверки посадки выключен");
+            }
+            catch (Exception e)
+            {
+                if (!fitStuck) Log.Write("Режим проверки посадки не выключен: " + e.Message);
+                fitStuck = true;
+            }
+        }
+
+        /// Доделывает за проверкой, которую оборвала потеря связи, или когда наушники отказались выйти из её режима.
+        async void LeaveFit()
+        {
+            var c = client;
+            if (c == null || !fitGate.Wait(0)) return;      // проверка идёт прямо сейчас
+            try { RestoreVolume(false); await EndFit(c); }
+            finally { fitGate.Release(); }
+        }
+
+        /// Возвращает громкость, какой она была до проверки посадки. Если с тех пор прошло время (just = false), то лишь когда её не поменял пользователь.
+        void RestoreVolume(bool just)
+        {
+            int was = Config.Get("fitVolume", -1), now;
+            bool muted;
+            var dev = Device;
+            if (was < 0 || dev == null) return;
+            try
+            {
+                if (!BtAudio.Volume(dev, out now, out muted)) return;       // звук отключён: вернём, когда подключится
+                if (just || Math.Abs(now - FitVolume) <= 5) BtAudio.SetVolume(dev, was);
+                Config.Set("fitVolume", -1);
+            }
+            catch (COMException e) { Log.Write("Громкость после проверки посадки: " + e.Message); }
         }
 
         // --- Здоровье слуха ---
@@ -670,32 +811,5 @@ namespace PixelBuds
                 catch (Exception e) { Log.Write("Громкость: " + e.Message); }
             });
         }
-    }
-
-    /// Мягкий широкополосный звук для проверки посадки.
-    class Tone : IDisposable
-    {
-        readonly System.Media.SoundPlayer p;
-
-        public Tone()
-        {
-            const int rate = 44100, n = rate * 4;
-            var ms = new MemoryStream();
-            var w = new BinaryWriter(ms);
-            w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + n * 2); w.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
-            w.Write(16); w.Write((short)1); w.Write((short)1); w.Write(rate); w.Write(rate * 2); w.Write((short)2); w.Write((short)16);
-            w.Write(Encoding.ASCII.GetBytes("data")); w.Write(n * 2);
-            double[] f = { 55, 110, 165, 220, 330, 440, 660 };      // целое число периодов — петля без щелчка
-            for (int i = 0; i < n; i++)
-            {
-                double t = (double)i / rate, v = 0;
-                for (int k = 0; k < f.Length; k++) v += Math.Sin(2 * Math.PI * f[k] * t) * (0.75 + 0.25 * Math.Sin(2 * Math.PI * (k % 3 + 1) * t / 4)) / (1 + k * 0.6);
-                w.Write((short)(v * 5200));
-            }
-            ms.Position = 0;
-            p = new System.Media.SoundPlayer(ms);
-        }
-        public void Play() { p.PlayLooping(); }
-        public void Dispose() { p.Stop(); p.Dispose(); }
     }
 }
