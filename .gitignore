@@ -1,0 +1,27 @@
+# Сборка
+*.exe
+*.pdb
+
+# Личное: настройки, журнал и отчёты приложения. В них имя наушников и адреса устройств.
+settings.ini
+log.txt
+*.log
+diag*.txt
+
+# Ключи и рабочие файлы Claude Code
+.env
+.env.*
+*.pem
+*.key
+.claude/
+CLAUDE.local.md
+
+# Самопроверка и снимки экранов
+selftest*.txt
+/shots/
+
+# Windows и редакторы
+Thumbs.db
+desktop.ini
+.vs/
+.vscode/
