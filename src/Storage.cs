@@ -11,7 +11,7 @@ namespace PixelBuds
     public static class Paths
     {
         public static readonly string Dir = Environment.GetEnvironmentVariable("PIXELBUDS_DATA") ??
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PixelBudsPC");
+            (Store.Packaged ? Store.Folder() : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PixelBudsPC"));
     }
 
     public static class Log
@@ -95,6 +95,7 @@ namespace PixelBuds
         {
             get
             {
+                if (Store.Packaged) return Store.Autostart;
                 using (var k = Registry.CurrentUser.OpenSubKey(Key)) if (k == null || k.GetValue(Name) == null) return false;
                 using (var a = Registry.CurrentUser.OpenSubKey(Approved))
                 {
@@ -104,6 +105,7 @@ namespace PixelBuds
             }
             set
             {
+                if (Store.Packaged) { Store.Autostart = value; return; }
                 using (var k = Registry.CurrentUser.CreateSubKey(Key))
                     if (value) k.SetValue(Name, Command); else k.DeleteValue(Name, false);
                 using (var a = Registry.CurrentUser.OpenSubKey(Approved, true))

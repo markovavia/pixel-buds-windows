@@ -43,7 +43,6 @@ namespace PixelBuds
         /// same — прежняя связь с теми же наушниками: они помнят и настройки, и незаконченную проверку посадки.
         public FakeBuds(FakeBuds same = null)
         {
-            Last = this;
             foreach (string n in new[] { "GetSoftwareInfo", "GetHardwareInfo", "SubscribeRuntimeInfo", "WriteSetting", "ReadSetting",
                 "SubscribeToSettingsChanges", "SubscribeToQuietModeStatus", "ForceMultipointSwitch", "StartTest", "EndTest",
                 "SubscribeToResults", "FetchDailySummaries", "SubscribeToLiveDb" }) names[RpcPacket.Hash(n)] = n;
@@ -65,6 +64,7 @@ namespace PixelBuds
                 lock (same.testing) testing.UnionWith(same.testing);
                 runtime = same.runtime; quiet = same.quiet; Unworn = same.Unworn; FitTime = same.FitTime;
             }
+            Last = this;        // в самом конце: другой поток может спросить настройки сразу
             Reply(Ch, "maestro_pw.Maestro", "GetSoftwareInfo", RpcPacket.Response, Software(), 0, 0xFFFFFFFF);
         }
 

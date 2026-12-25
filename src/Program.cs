@@ -5,13 +5,12 @@ using System.Drawing.Drawing2D;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
-[assembly: AssemblyTitle("Pixel Buds для ПК")]
-[assembly: AssemblyProduct("Pixel Buds для ПК")]
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
@@ -29,19 +28,20 @@ namespace PixelBuds
             {
                 int part;
                 if (mode == "--selftest") return SelfTest.Run(target, args.Length > 2 && int.TryParse(args[2], out part) ? part : 0);
-                if (mode == "--render") return Snapshots.Run(target);
+                if (mode == "--render") return Snapshots.Run(target, args.Length > 2 ? args[2] : "ru");
+                if (mode == "--logos") return Snapshots.Logos(target);
                 if (mode == "--diag") return Diag.Run(target);
             }
-            bool demo = mode == "--demo", first;
+            bool demo = mode == "--demo", quiet = mode == "--tray" || Store.Packaged && Store.AtLogon(), first;      // quiet — запустила Windows, а не человек
             string name = demo ? "PixelBudsPC.demo" : "PixelBudsPC";
             using (var mutex = new Mutex(true, name, out first))
             using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, name + ".show"))
             {
-                if (!first) { show.Set(); return 0; }       // уже запущено — просим открыть окно
+                if (!first) { if (!quiet) show.Set(); return 0; }       // уже запущено — просим открыть окно
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Write("Сбой: " + e.ExceptionObject);
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 app.DispatcherUnhandledException += (s, e) => { Log.Write("Ошибка интерфейса: " + e.Exception); e.Handled = true; };
-                tray = new Tray(app, new Controller(new Config(!demo), demo), show, mode != "--tray");
+                tray = new Tray(app, new Controller(new Config(!demo), demo), show, !quiet);
                 app.Run();
                 GC.KeepAlive(mutex);
                 return 0;
@@ -64,12 +64,12 @@ namespace PixelBuds
         public Tray(Application a, Controller c, EventWaitHandle show, bool open)
         {
             app = a; ctl = c;
-            ApplySkin();
-            fly = new Flyout(c);
-            fly.SkinChanged = () => { ApplySkin(); fly.Build(); };
+            ApplyLook(ctl.Config);
+            fly = new Flyout(c) { ShowSample = Sample };
+            fly.LookChanged = () => { ApplyLook(ctl.Config); fly.Build(); Update(); };
             SystemEvents.UserPreferenceChanged += (s, e) => Ui(() =>
             {
-                if (Theme.SystemDark() != Theme.Dark) { ApplySkin(); fly.Build(); }
+                if (Theme.SystemDark() != Theme.Dark) { ApplyLook(ctl.Config); fly.Build(); }
                 drawn = "";
                 Update();
             });
@@ -97,7 +97,7 @@ namespace PixelBuds
                 {
                     // Первый запуск включает автозапуск; дальше только обновляем путь, если папку перенесли.
                     if (ctl.Config.FirstRun) { Autostart.Enabled = true; ctl.Config.Set("auto", true); }
-                    else if (Autostart.Enabled) Autostart.Enabled = true;
+                    else if (!Store.Packaged && Autostart.Enabled) Autostart.Enabled = true;
                 }
                 catch (Exception e) { Log.Write("Автозапуск: " + e.Message); }
             }
@@ -109,13 +109,34 @@ namespace PixelBuds
 
         void Ui(Action a) { app.Dispatcher.BeginInvoke(a); }
 
-        void ApplySkin() { Theme.Apply(Skin.Find(ctl.Config.Get("skin", "porcelain")), Theme.SystemDark()); }
+        /// Язык и цвета из настроек.
+        static void ApplyLook(Config c) { L.Use(c.Get("lang", "")); Theme.Apply(Skin.Find(c.Get("skin", "porcelain")), Theme.SystemDark()); }
 
         void Open(string why)
         {
             Log.Write("Большое окно: " + why);
             if (card != null) card.Close();
             fly.ShowFlyout();
+        }
+
+        /// Такое же окно с ненастоящими наушниками: как всё работает, видно и без них. Закрыли окно — пример закончился.
+        void Sample()
+        {
+            Log.Write("Пример: открыт, дальше записи о ненастоящих наушниках");
+            var cfg = new Config(false);
+            foreach (string k in new[] { "lang", "skin" }) cfg.Set(k, ctl.Config.Get(k, ""));
+            var c = new Controller(cfg, true);
+            var f = new Flyout(c) { Sample = true };
+            f.LookChanged = () => { ApplyLook(cfg); f.Build(); };
+            f.IsVisibleChanged += (s, e) =>
+            {
+                if (f.IsVisible) return;
+                ApplyLook(ctl.Config); fly.Build();
+                Ui(f.Close);
+                Task.Run(() => { c.Stop(); Log.Write("Пример: закрыт"); });
+            };
+            c.Start();
+            f.ShowFlyout();
         }
 
         /// byUser — программу запустили вручную: показываем, что она работает, даже если карточка выключена.
@@ -151,18 +172,18 @@ namespace PixelBuds
                 if (click != null) i.Click += (s, e) => click();
                 m.Items.Add(i);
             };
-            add("Открыть", true, false, open);
+            add(L.T("Открыть", "Open"), true, false, open);
             m.Items.Add(new Forms.ToolStripSeparator());
-            add("Режим звука", false, false, null);
+            add(L.T("Режим звука", "Noise control"), false, false, null);
             foreach (int mode in Flyout.AncOrder)
             {
                 int x = mode;
                 add(Flyout.AncName(mode), ctl.Ready, ctl.Ready && ctl.State.Int(Sid.Anc) == mode, () => ctl.SetAnc(x));
             }
             m.Items.Add(new Forms.ToolStripSeparator());
-            if (ctl.Link == Link.Connected) add("Отключить от ПК", true, false, ctl.DisconnectNow);
-            else add("Подключить", ctl.Device != null, false, ctl.ConnectNow);
-            add("Выход", true, false, exit);
+            if (ctl.Link == Link.Connected) add(L.T("Отключить от ПК", "Disconnect from PC"), true, false, ctl.DisconnectNow);
+            else add(L.T("Подключить", "Connect"), ctl.Device != null, false, ctl.ConnectNow);
+            add(L.T("Выход", "Exit"), true, false, exit);
         }
 
         // --- Значок ---
@@ -172,14 +193,8 @@ namespace PixelBuds
             bool on = ctl.Link == Link.Connected;
             var st = ctl.State;
             int low = on ? st.LowestBud : -1;
-            string tip = ctl.Name + "\n" + Flyout.StatusText(ctl);
-            if (on && st.HasRuntime)
-                lock (st)
-                {
-                    Func<Cell, string> f = c => c.Level < 0 ? "—" : c.Level + "%";
-                    tip = "Л " + f(st.Left) + " · П " + f(st.Right) + " · Кейс " + f(st.Case) + "\nРежим: " + Flyout.AncName(st.Int(Sid.Anc));
-                }
-            icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+            string tip = Tip(ctl);
+            icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;       // длиннее Windows не принимает
 
             object light = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 1);
             bool dark = light is int && (int)light == 0;
@@ -192,6 +207,18 @@ namespace PixelBuds
                 current = Icon.FromHandle(bmp.GetHicon());
                 icon.Icon = current;
                 if (old != null) { DestroyIcon(old.Handle); old.Dispose(); }
+            }
+        }
+
+        /// Подсказка значка: заряд и режим, а без связи — что с наушниками.
+        public static string Tip(Controller ctl)
+        {
+            var st = ctl.State;
+            if (ctl.Link != Link.Connected || !st.HasRuntime) return ctl.Name + "\n" + Flyout.StatusText(ctl);
+            lock (st)
+            {
+                Func<Cell, string> f = c => c.Level < 0 ? "—" : c.Level + "%";
+                return L.T("Л {0} · П {1} · Кейс {2}\nРежим: {3}", "L {0} · R {1} · Case {2}\nMode: {3}", f(st.Left), f(st.Right), f(st.Case), Flyout.AncName(st.Int(Sid.Anc)));
             }
         }
 

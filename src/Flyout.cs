@@ -34,7 +34,9 @@ namespace PixelBuds
         Action leave;
         bool queued;
         public DateTime HiddenAt;
-        public Action SkinChanged = delegate { };
+        public Action LookChanged = delegate { };       // выбрали другой цвет или язык
+        public Action ShowSample;       // открыть окно-пример
+        public bool Sample;             // это и есть пример: наушники ненастоящие
 
         public Flyout(Controller c)
         {
@@ -72,7 +74,7 @@ namespace PixelBuds
 
         void Refresh() { foreach (var a in refresh.ToArray()) a(); }
 
-        /// Собирает окно заново: при запуске и когда сменились цвета.
+        /// Собирает окно заново: при запуске и когда сменились цвета или язык.
         public void Build()
         {
             back.Background = Theme.Surface;
@@ -153,14 +155,14 @@ namespace PixelBuds
             body = new StackPanel { Margin = new Thickness(Dim.Pad, Dim.Gap, Dim.Pad, Dim.Pad), VerticalAlignment = VerticalAlignment.Top };
             switch (p)
             {
-                case "sound": title = "Звук"; Sound(body); break;
-                case "eq": title = "Эквалайзер"; Equalizer(body); break;
-                case "touch": title = "Управление"; Touch(body); break;
-                case "find": title = "Найти наушники"; FindPage(body); break;
-                case "fit": title = "Проверка посадки"; Fit(body); break;
-                case "health": title = "Здоровье слуха"; Health(body); break;
-                case "link": title = "Подключение к ПК"; LinkPage(body); break;
-                case "more": title = "Настройки"; More(body); break;
+                case "sound": title = L.T("Звук", "Sound"); Sound(body); break;
+                case "eq": title = L.T("Эквалайзер", "Equalizer"); Equalizer(body); break;
+                case "touch": title = L.T("Управление", "Controls"); Touch(body); break;
+                case "find": title = L.T("Найти наушники", "Find earbuds"); FindPage(body); break;
+                case "fit": title = L.T("Проверка посадки", "Eartip seal check"); Fit(body); break;
+                case "health": title = L.T("Здоровье слуха", "Hearing wellness"); Health(body); break;
+                case "link": title = L.T("Подключение к ПК", "PC connection"); LinkPage(body); break;
+                case "more": title = L.T("Настройки", "Settings"); More(body); break;
                 default: Main(body); break;
             }
             // На странице эквалайзера палец двигает вертикальные ползунки, а не страницу.
@@ -209,10 +211,10 @@ namespace PixelBuds
             var name = Ui.Centered("", Typo.Title, Theme.OnSurface);
             var state = Ui.Centered("", Typo.BodyMedium, Theme.OnVariant);
             foreach (var t in new[] { name, state }) { t.TextWrapping = TextWrapping.NoWrap; t.TextTrimming = TextTrimming.CharacterEllipsis; }
-            refresh.Add(() => { name.Text = ctl.Name; state.Text = StatusText(ctl); });
+            refresh.Add(() => { name.Text = ctl.Name; state.Text = Sample ? L.T("Пример: наушники не подключены", "Demo: no earbuds connected") : StatusText(ctl); });
             var s = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(Dim.Bar, 0, Dim.Bar, 0) };
             s.Children.Add(name); s.Children.Add(state);
-            gear = RoundIcon("settings", "Настройки", () => Go("more"));
+            gear = RoundIcon("settings", L.T("Настройки", "Settings"), () => Go("more"));
             gear.HorizontalAlignment = HorizontalAlignment.Right;
             var g = new Grid { Height = Dim.Bar };
             g.Children.Add(s); g.Children.Add(gear);
@@ -221,7 +223,7 @@ namespace PixelBuds
 
         FrameworkElement PageBar(string title, out Morph back)
         {
-            back = RoundIcon("arrow_back", "Назад", () => Back());
+            back = RoundIcon("arrow_back", L.T("Назад", "Back"), () => Back());
             back.HorizontalAlignment = HorizontalAlignment.Left;
             var t = Ui.Text(title, Typo.Title, Theme.OnSurface);
             t.Margin = new Thickness(Dim.Key, 0, Dim.Pad, 0); t.TextWrapping = TextWrapping.NoWrap;
@@ -344,19 +346,20 @@ namespace PixelBuds
             full = brief = null;
             switch (ctl.Link)
             {
-                case Link.NoRadio: full = "Включить Bluetooth"; brief = "Включить"; return BluetoothSettings;
-                case Link.NotPaired: full = "Сопрячь наушники"; brief = "Сопрячь"; return () => Go("link");
+                case Link.NoRadio: full = L.T("Включить Bluetooth", "Turn on Bluetooth"); brief = L.T("Включить", "Turn on"); return BluetoothSettings;
+                case Link.NotPaired: full = L.T("Сопрячь наушники", "Pair earbuds"); brief = L.T("Сопрячь", "Pair"); return () => Go("link");
                 case Link.Connected: return null;
             }
-            if (ctl.Link == Link.Connecting || ctl.Arriving) { full = "Подключаюсь…"; return null; }
-            if (ctl.KeyLost) { full = "Сопрячь заново"; brief = "Сопрячь"; return () => Go("link"); }
-            full = brief = "Подключить";
+            if (ctl.Link == Link.Connecting || ctl.Arriving) { full = L.T("Подключаюсь…", "Connecting…"); return null; }
+            if (ctl.KeyLost) { full = L.T("Сопрячь заново", "Pair again"); brief = L.T("Сопрячь", "Pair"); return () => Go("link"); }
+            full = brief = L.T("Подключить", "Connect");
             return ctl.ConnectNow;
         }
 
         /// Пока наушники не на связи, страница бесполезна: говорим, почему, и даём кнопку, которая это исправит.
-        FrameworkElement Offline(string lost = "Настройки недоступны")
+        FrameworkElement Offline(string lost = null)
         {
+            lost = lost ?? L.T("Настройки недоступны", "Settings unavailable");
             Action run = null;
             var btn = Ui.Button("", true, () => { if (run != null) run(); });
             var row = new Row(Lead("bluetooth_disabled"), "", "", btn);
@@ -369,8 +372,9 @@ namespace PixelBuds
                 g.Visibility = ctl.Ready ? Visibility.Collapsed : Visibility.Visible;
                 btn.Visibility = run == null ? Visibility.Collapsed : Visibility.Visible;
                 if (run != null) Ui.Caption(btn, brief);
-                row.Title.Text = ctl.Link == Link.NotPaired ? "Не сопряжены" : StatusText(ctl);
-                row.Sub.Text = ctl.Blocked ? "Наушники подключены, но не отвечают" : run == null ? "Обычно это занимает пару секунд" : lost;
+                row.Title.Text = ctl.Link == Link.NotPaired ? L.T("Не сопряжены", "Not paired") : StatusText(ctl);
+                row.Sub.Text = ctl.Blocked ? L.T("Наушники подключены, но не отвечают", "Connected, but the earbuds don’t respond") :
+                    run == null ? L.T("Обычно это занимает пару секунд", "This usually takes a few seconds") : lost;
             });
             return g;
         }
@@ -380,38 +384,50 @@ namespace PixelBuds
         public static readonly int[] AncOrder = { 2, 4, 3, 1 };
         public static string AncName(long? m)
         {
-            switch (m) { case 1: return "Выкл."; case 2: return "Шумодав"; case 3: return "Прозрачность"; case 4: return "Адаптивный"; default: return "—"; }
+            switch (m)
+            {
+                case 1: return L.T("Выкл.", "Off");
+                case 2: return L.T("Шумодав", "Noise cancellation");
+                case 3: return L.T("Прозрачность", "Transparency");
+                case 4: return L.T("Адаптивный", "Adaptive");
+                default: return "—";
+            }
         }
 
         public static string StatusText(Controller c)
         {
             switch (c.Link)
             {
-                case Link.NoRadio: return "Bluetooth выключен";
-                case Link.NotPaired: return "Не сопряжены с этим ПК";
-                case Link.Connecting: return "Подключаюсь…";
-                case Link.Disconnected: return c.Arriving ? "Подключаюсь…" : c.KeyLost ? "Сопряжение сбилось" : c.CaseOpen ? "Кейс открыт" : "Не подключены";
+                case Link.NoRadio: return L.T("Bluetooth выключен", "Bluetooth is off");
+                case Link.NotPaired: return L.T("Не сопряжены с этим ПК", "Not paired with this PC");
+                case Link.Connecting: return L.T("Подключаюсь…", "Connecting…");
+                case Link.Disconnected: return c.Arriving ? L.T("Подключаюсь…", "Connecting…") : c.KeyLost ? L.T("Сопряжение сбилось", "Pairing lost") :
+                    c.CaseOpen ? L.T("Кейс открыт", "Case open") : L.T("Не подключены", "Not connected");
             }
-            if (!c.Ready) return c.Blocked ? "Настройки недоступны" : "Читаю настройки…";
-            return c.State.OtherHostPlays ? "Играет другое устройство" : "Подключены";
+            if (!c.Ready) return c.Blocked ? L.T("Настройки недоступны", "Settings unavailable") : L.T("Читаю настройки…", "Loading settings…");
+            return c.State.OtherHostPlays ? L.T("Играет другое устройство", "Another device is playing") : L.T("Подключены", "Connected");
         }
+
+        static string LeftName { get { return L.T("Левый", "Left"); } }
+        static string RightName { get { return L.T("Правый", "Right"); } }
+        static string CaseName { get { return L.T("Кейс", "Case"); } }
 
         void Main(StackPanel p)
         {
             var g = new Grid();
             for (int i = 0; i < 3; i++) g.ColumnDefinitions.Add(new ColumnDefinition());
-            Battery(g, 0, -1, "Левый", () => ctl.State.Left, () => ctl.State.LeftInCase);
-            Battery(g, 1, 0, "Кейс", () => ctl.State.Case, () => false);
-            Battery(g, 2, 1, "Правый", () => ctl.State.Right, () => ctl.State.RightInCase);
+            Battery(g, 0, -1, LeftName, () => ctl.State.Left, () => ctl.State.LeftInCase);
+            Battery(g, 1, 0, CaseName, () => ctl.State.Case, () => false);
+            Battery(g, 2, 1, RightName, () => ctl.State.Right, () => ctl.State.RightInCase);
             Put(p, g, Dim.Gap);
             Put(p, Offer(), Dim.Section);
             Put(p, Anc(), Dim.Section);
             Put(p, Group(
-                Nav("graphic_eq", "Звук", "Эквалайзер, распознавание разговора", "sound"),
-                Nav("touch_app", "Управление", "Касания, удержание, жесты головой", "touch"),
-                Nav("location_on", "Найти наушники", "Включить громкий сигнал", "find"),
-                Nav("hearing", "Здоровье слуха", "Громкость и нагрузка за неделю", "health"),
-                Nav("laptop_windows", "Подключение к ПК", "Автоподключение и автозапуск", "link")), Dim.Section);
+                Nav("graphic_eq", L.T("Звук", "Sound"), L.T("Эквалайзер, распознавание разговора", "Equalizer, conversation detection"), "sound"),
+                Nav("touch_app", L.T("Управление", "Controls"), L.T("Касания, удержание, жесты головой", "Taps, press and hold, head gestures"), "touch"),
+                Nav("location_on", L.T("Найти наушники", "Find earbuds"), L.T("Включить громкий сигнал", "Play a loud sound"), "find"),
+                Nav("hearing", L.T("Здоровье слуха", "Hearing wellness"), L.T("Громкость и нагрузка за неделю", "Volume and weekly exposure"), "health"),
+                Nav("laptop_windows", L.T("Подключение к ПК", "PC connection"), L.T("Автоподключение и автозапуск", "Auto-connect and startup"), "link")), Dim.Section);
         }
 
         /// Кольцо заряда с числом и подписью.
@@ -431,11 +447,12 @@ namespace PixelBuds
                 lock (ctl.State) { var c = cell(); level = c.Level; charging = c.Charging; wireless = c.Wireless; stale = c.Stale; there = inCase(); }
                 bool known = level >= 0 && ctl.Live;
                 ring.Set(known ? level : -1, known && charging && !stale, stale, !ctl.Live || side != 0 && ctl.Ready && level < 0);
-                pct.Text = !known ? "—" : stale ? "было " + level + "%" : level + "%";
+                pct.Text = !known ? "—" : stale ? L.T("было {0}%", "was {0}%", level) : level + "%";
                 pct.Foreground = known && !stale ? Theme.OnSurface : Theme.OnVariant;
-                cap.Text = known && there && !stale ? name + " в кейсе" : name;
-                string say = !known ? "Заряд неизвестен" : stale ? "Последние известные данные." + (side == 0 ? " Кейс сообщает заряд, когда в нём лежит наушник." : "") :
-                    charging ? wireless ? "Заряжается без провода" : "Заряжается" : "Не заряжается";
+                cap.Text = known && there && !stale ? L.T("{0} в кейсе", "{0}, in case", name) : name;
+                string say = !known ? L.T("Заряд неизвестен", "Battery level unknown") :
+                    stale ? L.T("Последние известные данные.", "Last known level.") + (side == 0 ? L.T(" Кейс сообщает заряд, когда в нём лежит наушник.", " The case reports its level while an earbud is inside.") : "") :
+                    !charging ? L.T("Не заряжается", "Not charging") : wireless ? L.T("Заряжается без провода", "Charging wirelessly") : L.T("Заряжается", "Charging");
                 if (say == tip) return;
                 Ui.Tip(s, tip = say);
             });
@@ -446,7 +463,7 @@ namespace PixelBuds
         {
             Action run = null;
             Action click = () => { if (run != null) run(); };
-            Morph need = Ui.Button("", true, click, true), may = Ui.Button("Переключить звук сюда", false, click);
+            Morph need = Ui.Button("", true, click, true), may = Ui.Button(L.T("Переключить звук сюда", "Switch audio to this PC"), false, click);
             may.HorizontalAlignment = HorizontalAlignment.Center;
             var g = new Grid();
             g.Children.Add(need); g.Children.Add(may);
@@ -465,10 +482,18 @@ namespace PixelBuds
             return g;
         }
 
-        void BluetoothSettings()
+        void BluetoothSettings() { WindowsSettings("bluetooth", L.T("Включите Bluetooth в параметрах Windows", "Turn on Bluetooth in Windows Settings")); }
+
+        /// Открывает страницу параметров Windows. hint — что сделать, если она не открылась.
+        void WindowsSettings(string page, string hint)
         {
-            try { System.Diagnostics.Process.Start("ms-settings:bluetooth"); }
-            catch (Exception e) { Log.Write("Параметры Bluetooth: " + e.Message); Snack("Включите Bluetooth в параметрах Windows"); }
+            Action<string> fail = why => { Log.Write("Параметры Windows, " + page + ": " + why); Dispatcher.BeginInvoke(new Action(() => Snack(hint))); };
+            try
+            {
+                var ask = Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:" + page));
+                ask.Completed = (a, s) => { if (s != Windows.Foundation.AsyncStatus.Completed || !a.GetResults()) fail("не открылись, " + s); };
+            }
+            catch (Exception e) { fail(e.Message); }
         }
 
         FrameworkElement Anc()
@@ -485,12 +510,13 @@ namespace PixelBuds
                 Segment(g, i, 0, 4, 1, Dim.Medium, ic, x => ic.Fill = x, AncName(mode), on, () => ctl.SetAnc(mode));
                 // Подпись тоже нажимается, как в приложении на телефоне.
                 t.Padding = new Thickness(0, Dim.Gap, 0, 0); t.Background = Brushes.Transparent; t.HorizontalAlignment = HorizontalAlignment.Stretch; t.Cursor = Cursors.Hand;
+                t.VerticalAlignment = VerticalAlignment.Stretch;        // подпись в две строки не сдвигает соседние вниз
                 t.MouseLeftButtonUp += (s, e) => ctl.SetAnc(mode);
                 Grid.SetColumn(t, i); Grid.SetRow(t, 1);
                 g.Children.Add(t);
                 refresh.Add(() => { t.Foreground = on() ? Theme.OnSurface : Theme.OnVariant; t.FontWeight = on() ? FontWeights.SemiBold : FontWeights.Normal; });
             }
-            var hint = Ui.Centered("Наденьте наушники, чтобы менять режим", Typo.BodySmall, Theme.OnVariant);
+            var hint = Ui.Centered(L.T("Наденьте наушники, чтобы менять режим", "Put your earbuds in to change the mode"), Typo.BodySmall, Theme.OnVariant);
             hint.Margin = new Thickness(0, Dim.Gap, 0, 0);
             var all = new StackPanel();
             all.Children.Add(g); all.Children.Add(hint);
@@ -504,7 +530,10 @@ namespace PixelBuds
 
         // --- Звук ---
 
-        static readonly string[] presetNames = { "Ровный", "Мощный бас", "Лёгкий бас", "Универсальный", "Вокал", "Чёткость" };
+        static string[] PresetNames
+        {
+            get { return new[] { L.T("Ровный", "Flat"), L.T("Мощный бас", "Heavy bass"), L.T("Лёгкий бас", "Light bass"), L.T("Универсальный", "Balanced"), L.T("Вокал", "Vocal boost"), L.T("Чёткость", "Clarity") }; }
+        }
         static readonly float[][] presets = {
             new float[] { 0, 0, 0, 0, 0 }, new float[] { 5, 3.5f, 0, 0, 0.5f }, new float[] { -4, -2, 0, 0, 0 },
             new float[] { 1.5f, 0.5f, -0.5f, 1, 1.5f }, new float[] { -2, -1, 3, 2, 0 }, new float[] { -1, -1, 1, 3, 3.5f } };
@@ -528,35 +557,35 @@ namespace PixelBuds
         {
             p.Children.Add(Offline());
             p.Children.Add(Group(
-                Toggle(Sid.Conversation, "forum", "Распознавание разговора", "Пауза, когда вы говорите"),
-                Nav("earbuds", "Проверка посадки", "Подходят ли насадки", "fit")));
+                Toggle(Sid.Conversation, "forum", L.T("Распознавание разговора", "Conversation detection"), L.T("Пауза, когда вы говорите", "Pauses when you start talking")),
+                Nav("earbuds", L.T("Проверка посадки", "Eartip seal check"), L.T("Подходят ли насадки", "See if your eartips fit"), "fit")));
 
-            p.Children.Add(Label("Эквалайзер и баланс"));
-            var eq = Nav("tune", "Эквалайзер", "", "eq");
-            refresh.Add(() => { int i = Preset(); eq.Sub.Text = ctl.State.Msg(Sid.Eq) == null ? "Готовые варианты и свой" : i < 0 ? "Своя настройка" : presetNames[i]; });
+            p.Children.Add(Label(L.T("Эквалайзер и баланс", "EQ and balance")));
+            var eq = Nav("tune", L.T("Эквалайзер", "Equalizer"), "", "eq");
+            refresh.Add(() => { int i = Preset(); eq.Sub.Text = ctl.State.Msg(Sid.Eq) == null ? L.T("Готовые варианты и свой", "Presets and your own") : i < 0 ? L.T("Своя настройка", "Custom") : PresetNames[i]; });
 
             var bal = new M3Slider { Centered = true, Min = -100, Max = 100, Height = M3Slider.Grip };
-            AutomationProperties.SetName(bal, "Баланс");
+            AutomationProperties.SetName(bal, L.T("Баланс", "Balance"));
             bal.Changed += x => ctl.Set(Sid.Balance, BudsState.BalanceToRaw((int)x));
-            var balance = new Row(Lead("balance"), "Баланс", "", null).Under(bal, Dim.Key - 2 * Dim.Pad, 0);
+            var balance = new Row(Lead("balance"), L.T("Баланс", "Balance"), "", null).Under(bal, Dim.Key - 2 * Dim.Pad, 0);
             refresh.Add(() =>
             {
                 var raw = ctl.State.Int(Sid.Balance);
                 int v = raw == null ? 0 : BudsState.BalanceFromRaw(raw.Value);
                 bal.Value = v;
-                balance.Sub.Text = v == 0 ? "По центру" : (v < 0 ? "Левый громче на " : "Правый громче на ") + Math.Abs(v) + "%";
+                balance.Sub.Text = v == 0 ? L.T("По центру", "Centered") : v < 0 ? L.T("Левый громче на {0}%", "Left is {0}% louder", -v) : L.T("Правый громче на {0}%", "Right is {0}% louder", v);
                 Allow(balance, raw != null);
             });
-            p.Children.Add(Group(eq, balance, Toggle(Sid.Mono, "headphones", "Моно", "Одинаковый звук в обоих ушах")));
+            p.Children.Add(Group(eq, balance, Toggle(Sid.Mono, "headphones", L.T("Моно", "Mono audio"), L.T("Одинаковый звук в обоих ушах", "Same sound in both ears"))));
         }
 
         void Equalizer(StackPanel p)
         {
             p.Children.Add(Offline());
-            var ready = Choice(presetNames, 3, Preset, i => ctl.Set(Sid.Eq, BudsState.EqToRaw(presets[i])));
+            var ready = Choice(PresetNames, 3, Preset, i => ctl.Set(Sid.Eq, BudsState.EqToRaw(presets[i])));
             p.Children.Add(ready);
 
-            string[] bands = { "Низкий\nбас", "Бас", "Средние", "Высокие", "Верхние\nвысокие" };
+            string[] bands = { L.T("Низкий\nбас", "Low\nbass"), L.T("Бас", "Bass"), L.T("Средние", "Mid"), L.T("Высокие", "Treble"), L.T("Верхние\nвысокие", "Upper\ntreble") };
             var g = new Grid();
             var sl = new M3Slider[5];
             for (int i = 0; i < 5; i++)
@@ -580,13 +609,14 @@ namespace PixelBuds
                 {
                     float x = BudsState.EqFromMsg(ctl.State.Msg(Sid.Eq))[n];
                     sl[n].Value = x;
-                    val.Text = x == 0 ? "0" : x.ToString("+0.#;−0.#");
+                    val.Text = x == 0 ? "0" : x.ToString("+0.#;−0.#", L.Culture);
                 });
             }
             Put(p, Card(g), Dim.Pad);
             refresh.Add(() => { bool on = ctl.State.Msg(Sid.Eq) != null; Ui.Enable(ready, on); Ui.Enable(g, on); });
-            Put(p, Group(Toggle(Sid.VolumeEq, "volume_up", "Компенсация громкости", "Богаче звук на тихой громкости")), Dim.Pad);
-            p.Children.Add(Note("Эквалайзер хранится в самих наушниках и действует на всех устройствах. Готовые варианты подобраны для этого приложения и могут отличаться от пресетов Google."));
+            Put(p, Group(Toggle(Sid.VolumeEq, "volume_up", L.T("Компенсация громкости", "Volume EQ"), L.T("Богаче звук на тихой громкости", "Fuller sound at low volume"))), Dim.Pad);
+            p.Children.Add(Note(L.T("Эквалайзер хранится в самих наушниках и действует на всех устройствах. Готовые варианты подобраны для этого приложения и могут отличаться от пресетов Google.",
+                "The equalizer is stored in the earbuds and works with every device. These presets were made for this app and may differ from Google’s.")));
         }
 
         // --- Управление ---
@@ -595,17 +625,17 @@ namespace PixelBuds
         {
             p.Children.Add(Offline());
             p.Children.Add(Group(
-                Toggle(Sid.GestureEnable, "touch_app", "Сенсорное управление", "Касания и свайпы на наушниках"),
-                Toggle(Sid.HeadGestures, "face", "Жесты головой", "Кивнуть — да, покачать — нет", 2, 1),
-                Toggle(Sid.TapToMute, "mic_off", "Микрофон касанием", "Выключает его во время звонка")));
+                Toggle(Sid.GestureEnable, "touch_app", L.T("Сенсорное управление", "Touch controls"), L.T("Касания и свайпы на наушниках", "Taps and swipes on the earbuds")),
+                Toggle(Sid.HeadGestures, "face", L.T("Жесты головой", "Head gestures"), L.T("Кивнуть — да, покачать — нет", "Nod for yes, shake for no"), 2, 1),
+                Toggle(Sid.TapToMute, "mic_off", L.T("Микрофон касанием", "Tap to mute"), L.T("Выключает его во время звонка", "Mutes your mic during a call"))));
 
-            p.Children.Add(Label("Касание и удержание"));
+            p.Children.Add(Label(L.T("Касание и удержание", "Press and hold")));
             Func<bool, int> hold = left => ctl.State.Msg(Sid.GestureControl) == null ? -1 : BudsState.HoldAction(ctl.State.Msg(Sid.GestureControl), left) == 6 ? 1 : 0;
             var sides = new List<Morph>();
             foreach (bool x in new[] { true, false })
             {
                 bool left = x;
-                var pick = Choice(new[] { "Режим звука", "Ассистент" }, 2, () => hold(left), i =>
+                var pick = Choice(new[] { L.T("Режим звука", "Noise control"), L.T("Ассистент", "Assistant") }, 2, () => hold(left), i =>
                 {
                     var m = ctl.State.Msg(Sid.GestureControl);
                     if (m == null) return;
@@ -613,12 +643,12 @@ namespace PixelBuds
                     ctl.Set(Sid.GestureControl, BudsState.HoldToRaw(left ? act : BudsState.HoldAction(m, true), left ? BudsState.HoldAction(m, false) : act));
                 });
                 pick.Width = 248;
-                var row = new Row(null, left ? "Левый" : "Правый", null, pick);
+                var row = new Row(null, left ? LeftName : RightName, null, pick);
                 refresh.Add(() => Allow(row, hold(left) >= 0));
                 sides.Add(row);
             }
             p.Children.Add(Group(sides.ToArray()));
-            var where = Note("Ассистент отвечает на телефоне: в Windows его нет.");
+            var where = Note(L.T("Ассистент отвечает на телефоне: в Windows его нет.", "The assistant answers on your phone: it isn’t available in Windows."));
             refresh.Add(() => where.Visibility = hold(true) == 1 || hold(false) == 1 ? Visibility.Visible : Visibility.Collapsed);
             p.Children.Add(where);
 
@@ -633,14 +663,14 @@ namespace PixelBuds
                     if (m == null) return;
                     var v = new bool[5]; int count = 0;
                     for (int k = 1; k <= 4; k++) { v[k] = m.Bool(k) ^ (k == f); if (v[k]) count++; }
-                    if (count < 2) { Snack("Нужно хотя бы два режима"); return; }
+                    if (count < 2) { Snack(L.T("Нужно хотя бы два режима", "Keep at least two modes")); return; }
                     ctl.Set(Sid.AncLoop, BudsState.LoopToRaw(v[1], v[2], v[3], v[4]));
                 });
                 row.Checked = () => mark.On;
                 refresh.Add(() => { var m = ctl.State.Msg(Sid.AncLoop); mark.On = m != null && m.Bool(f); Allow(row, m != null); });
                 rows.Add(row);
             }
-            var label = Label("Режимы, которые переключает удержание");
+            var label = Label(L.T("Режимы, которые переключает удержание", "Modes switched by press and hold"));
             var modes = Group(rows.ToArray());
             p.Children.Add(label); p.Children.Add(modes);
             // Если оба наушника вызывают ассистента, выбирать режимы незачем.
@@ -651,8 +681,8 @@ namespace PixelBuds
 
         void FindPage(StackPanel p)
         {
-            p.Children.Add(Offline("Сигнал недоступен"));
-            var warn = new Row(new Symbol("warning", 24, Theme.OnPrimaryCont), "Снимите наушники", "Сигнал очень громкий", null) { Background = Theme.PrimaryCont };
+            p.Children.Add(Offline(L.T("Сигнал недоступен", "Ringing unavailable")));
+            var warn = new Row(new Symbol("warning", 24, Theme.OnPrimaryCont), L.T("Снимите наушники", "Take your earbuds out"), L.T("Сигнал очень громкий", "The sound is very loud"), null) { Background = Theme.PrimaryCont };
             warn.Title.Foreground = warn.Sub.Foreground = Theme.OnPrimaryCont;
             p.Children.Add(warn);
 
@@ -673,16 +703,16 @@ namespace PixelBuds
                 refresh.Add(() =>
                 {
                     bool on = left ? ctl.RingLeft : ctl.RingRight;
-                    ((TextBlock)b.Child).Text = on ? "Остановить" : "Позвонить";
+                    ((TextBlock)b.Child).Text = on ? L.T("Остановить", "Stop") : L.T("Позвонить", "Ring");
                     Ui.Paint(b, on);
-                    row.Sub.Text = on ? "Звонит" : "Молчит";
+                    row.Sub.Text = on ? L.T("Звонит", "Ringing") : L.T("Молчит", "Silent");
                     quiet.Visibility = on ? Visibility.Hidden : Visibility.Visible; loud.Visibility = on ? Visibility.Visible : Visibility.Hidden;
                     Allow(row, ctl.Link == Link.Connected);
                 });
                 return row;
             };
-            Put(p, Group(side("Левый", true), side("Правый", false)), Dim.Pad);
-            p.Children.Add(Note("Сигнал прекратится, когда вы коснётесь наушника или уйдёте с этой страницы."));
+            Put(p, Group(side(LeftName, true), side(RightName, false)), Dim.Pad);
+            p.Children.Add(Note(L.T("Сигнал прекратится, когда вы коснётесь наушника или уйдёте с этой страницы.", "The sound stops when you touch the earbud or leave this page.")));
             leave = () => ctl.StopRing();
         }
 
@@ -690,7 +720,8 @@ namespace PixelBuds
 
         void Fit(StackPanel p)
         {
-            p.Children.Add(Offline("Проверка недоступна"));
+            p.Children.Add(Offline(L.T("Проверка недоступна", "Check unavailable")));
+            string untested = L.T("Не проверен", "Not checked"), begin = L.T("Начать проверку", "Start check");
             var g = new Grid();
             var result = new TextBlock[2];
             for (int i = 0; i < 2; i++)
@@ -698,12 +729,13 @@ namespace PixelBuds
                 g.ColumnDefinitions.Add(new ColumnDefinition());
                 var s = new StackPanel();
                 s.Children.Add(new BudView(i == 0 ? -1 : 1, 112));
-                Put(s, Ui.Centered(i == 0 ? "Левый" : "Правый", Typo.BodySmall, Theme.OnVariant), Dim.Gap);
-                s.Children.Add(result[i] = Ui.Centered("Не проверен", Typo.TitleSmall, Theme.OnSurface));
+                Put(s, Ui.Centered(i == 0 ? LeftName : RightName, Typo.BodySmall, Theme.OnVariant), Dim.Gap);
+                s.Children.Add(result[i] = Ui.Centered(untested, Typo.TitleSmall, Theme.OnSurface));
                 Grid.SetColumn(s, i); g.Children.Add(s);
             }
             p.Children.Add(Card(g));
-            string intro = Ui.Glue("Наденьте оба наушника, сядьте в тихом месте и остановите музыку. Заиграет ровный басовый звук средней громкости, и наушники сами измерят, плотно ли прилегают насадки. Это займёт меньше минуты.");
+            string intro = Ui.Glue(L.T("Наденьте оба наушника, сядьте в тихом месте и остановите музыку. Заиграет ровный басовый звук средней громкости, и наушники сами измерят, плотно ли прилегают насадки. Это займёт меньше минуты.",
+                "Put both earbuds in, sit somewhere quiet, and stop your music. A steady bass sound will play at medium volume while the earbuds measure how well the eartips seal. It takes less than a minute."));
             var how = Ui.Text(intro, Typo.BodyMedium, Theme.OnVariant);
             how.Margin = new Thickness(Dim.Gap, Dim.Pad, Dim.Gap, Dim.Section);
             p.Children.Add(how);
@@ -715,9 +747,9 @@ namespace PixelBuds
             {
                 var seals = new Seal?[2];
                 run = new CancellationTokenSource();
-                result[0].Text = result[1].Text = "Проверяю…";
+                result[0].Text = result[1].Text = L.T("Проверяю…", "Checking…");
                 how.MinHeight = how.ActualHeight;       // текст станет короче, а кнопка под ним не должна прыгать
-                Ui.Caption(start, "Остановить"); Ui.Paint(start, false);
+                Ui.Caption(start, L.T("Остановить", "Stop")); Ui.Paint(start, false);
                 clock.Restart();
                 Refresh();
                 string then = intro;
@@ -737,24 +769,25 @@ namespace PixelBuds
                 {
                     Log.Write("Проверка посадки: " + e.Message);
                     var x = e as RpcException;
-                    then = x != null && x.Status == 9 ? "Сначала наденьте наушники." : "Проверка не удалась. Попробуйте ещё раз.";
+                    then = x != null && x.Status == 9 ? L.T("Сначала наденьте наушники.", "Put your earbuds in first.") : L.T("Проверка не удалась. Попробуйте ещё раз.", "The check didn’t work. Try again.");
                 }
                 run = null;
-                for (int i = 0; i < 2; i++) if (seals[i] == null) result[i].Text = "Не проверен";
+                for (int i = 0; i < 2; i++) if (seals[i] == null) result[i].Text = untested;
                 how.Text = Ui.Glue(then);
-                Ui.Caption(start, "Начать проверку"); Ui.Paint(start, true);
+                Ui.Caption(start, begin); Ui.Paint(start, true);
                 Refresh();
             };
-            Action halt = () => { if (run == null) return; run.Cancel(); Ui.Caption(start, "Останавливаю…"); Refresh(); };
-            start = Ui.Button("Начать проверку", true, () => { if (run == null) check(); else halt(); }, true);
+            Action halt = () => { if (run == null) return; run.Cancel(); Ui.Caption(start, L.T("Останавливаю…", "Stopping…")); Refresh(); };
+            start = Ui.Button(begin, true, () => { if (run == null) check(); else halt(); }, true);
             refresh.Add(() =>
             {
                 Ui.Enable(start, run == null ? ctl.Ready && ctl.Link == Link.Connected : !run.IsCancellationRequested);
                 if (run == null) return;
                 if (!ctl.Ready) clock.Restart();        // когда связь вернётся, проверка начнётся с начала
                 int left = 45 - (int)clock.Elapsed.TotalSeconds / 5 * 5;
-                how.Text = Ui.Glue(!ctl.Ready ? "Связь с наушниками прервалась. Когда она вернётся, проверка сама начнётся заново." :
-                    left > 0 ? "Сидите спокойно и не закрывайте это окно. Осталось не больше " + left + " секунд." : "Проверка идёт дольше обычного. Не закрывайте это окно.");
+                how.Text = Ui.Glue(!ctl.Ready ? L.T("Связь с наушниками прервалась. Когда она вернётся, проверка сама начнётся заново.", "Lost the connection to the earbuds. The check will start over when it’s back.") :
+                    left > 0 ? L.T("Сидите спокойно и не закрывайте это окно. Осталось не больше {0} секунд.", "Sit still and keep this window open. No more than {0} seconds left.", left) :
+                    L.T("Проверка идёт дольше обычного. Не закрывайте это окно.", "This is taking longer than usual. Keep this window open."));
             });
             p.Children.Add(start);
             leave = halt;       // без окна звук был бы непонятно откуда
@@ -764,44 +797,47 @@ namespace PixelBuds
         {
             switch (s)
             {
-                case Seal.Good: return "Сидит плотно";
-                case Seal.Loose: return "Сидит неплотно";
-                case Seal.Noisy: return "Слишком шумно";
-                case Seal.Unworn: return "Не надет";
-                case Seal.InCase: return "В кейсе";
-                default: return "Нет результата";
+                case Seal.Good: return L.T("Сидит плотно", "Good seal");
+                case Seal.Loose: return L.T("Сидит неплотно", "Loose seal");
+                case Seal.Noisy: return L.T("Слишком шумно", "Too noisy");
+                case Seal.Unworn: return L.T("Не надет", "Not in ear");
+                case Seal.InCase: return L.T("В кейсе", "In the case");
+                default: return L.T("Нет результата", "No result");
             }
         }
 
         /// Что делать после проверки. Советуем одно, самое важное.
         static string Advice(Seal?[] s)
         {
-            return s.Contains(Seal.Unworn) ? "Наушник ответил, что он не в ухе. Наденьте оба наушника и проверьте ещё раз." :
-                s.Contains(Seal.Noisy) ? "Измерению помешал шум. Поправьте наушник, остановите музыку, найдите место потише и проверьте ещё раз." :
-                s.Contains(Seal.Loose) ? "Поправьте наушник, который сидит неплотно, и проверьте ещё раз. Если не помогло, поставьте насадку другого размера." :
-                s.Contains(Seal.Unknown) ? "Измерить не получилось. Поправьте наушник, посидите спокойно и проверьте ещё раз." :
-                s.Contains(Seal.InCase) ? "Чтобы проверить и второй наушник, достаньте его из кейса и наденьте." :
-                "Насадки подходят: оба наушника прилегают плотно.";
+            return s.Contains(Seal.Unworn) ? L.T("Наушник ответил, что он не в ухе. Наденьте оба наушника и проверьте ещё раз.", "An earbud says it isn’t in your ear. Put both earbuds in and check again.") :
+                s.Contains(Seal.Noisy) ? L.T("Измерению помешал шум. Поправьте наушник, остановите музыку, найдите место потише и проверьте ещё раз.",
+                    "Noise got in the way. Adjust the earbud, stop your music, find a quieter place, and check again.") :
+                s.Contains(Seal.Loose) ? L.T("Поправьте наушник, который сидит неплотно, и проверьте ещё раз. Если не помогло, поставьте насадку другого размера.",
+                    "Adjust the loose earbud and check again. If that doesn’t help, try a different eartip size.") :
+                s.Contains(Seal.Unknown) ? L.T("Измерить не получилось. Поправьте наушник, посидите спокойно и проверьте ещё раз.", "Couldn’t get a measurement. Adjust the earbud, sit still, and check again.") :
+                s.Contains(Seal.InCase) ? L.T("Чтобы проверить и второй наушник, достаньте его из кейса и наденьте.", "To check the other earbud too, take it out of the case and put it in.") :
+                L.T("Насадки подходят: оба наушника прилегают плотно.", "Your eartips fit: both earbuds have a good seal.");
         }
 
         // --- Слух ---
 
         void Health(StackPanel p)
         {
-            p.Children.Add(Offline("Данные недоступны"));
+            p.Children.Add(Offline(L.T("Данные недоступны", "Data unavailable")));
             var big = Ui.Centered("—", Typo.Display, Theme.OnSurface);
             var bar = new Gauge();
             var s = new StackPanel();
-            s.Children.Add(big); s.Children.Add(Ui.Centered("недельной нормы ВОЗ", Typo.BodyMedium, Theme.OnVariant)); Put(s, bar, Dim.Pad);
+            s.Children.Add(big); s.Children.Add(Ui.Centered(L.T("недельной нормы ВОЗ", "of the WHO weekly limit"), Typo.BodyMedium, Theme.OnVariant)); Put(s, bar, Dim.Pad);
             var week = Card(s);
             week.Margin = new Thickness(0, 0, 0, Dim.Pad);
             p.Children.Add(week);
             var today = Ui.Text("—", Typo.TitleMedium, Theme.OnSurface); var live = Ui.Text("—", Typo.TitleMedium, Theme.OnSurface);
             p.Children.Add(Group(
-                new Row(Lead("calendar_today"), "Сегодня", "Доля дневной нормы", today),
-                new Row(Lead("volume_up"), "Сейчас", "Громкость в ухе", live),
-                Toggle(Sid.LoudWarning, "notifications", "Предупреждать о громкости", "Если норма за неделю превышена")));
-            p.Children.Add(Note("Наушники сами считают звуковую нагрузку со всех устройств. Это ориентир, а не медицинское измерение."));
+                new Row(Lead("calendar_today"), L.T("Сегодня", "Today"), L.T("Доля дневной нормы", "Share of the daily limit"), today),
+                new Row(Lead("volume_up"), L.T("Сейчас", "Right now"), L.T("Громкость в ухе", "Loudness in your ear"), live),
+                Toggle(Sid.LoudWarning, "notifications", L.T("Предупреждать о громкости", "Volume notifications"), L.T("Если норма за неделю превышена", "When you pass the weekly limit"))));
+            p.Children.Add(Note(L.T("Наушники сами считают звуковую нагрузку со всех устройств. Это ориентир, а не медицинское измерение.",
+                "The earbuds add up sound exposure from all your devices. Treat it as a guide, not a medical measurement.")));
 
             Action load = async () =>
             {
@@ -820,7 +856,7 @@ namespace PixelBuds
                 if (!asked) { today.Text = live.Text = "—"; return; }
                 // Связь появилась, может быть уже при открытой странице: запрашиваем данные и следим за громкостью.
                 load();
-                ctl.LiveDb(v => Dispatcher.BeginInvoke(new Action(() => live.Text = v > 0 ? Math.Round(v) + " дБ" : "Тишина")));
+                ctl.LiveDb(v => Dispatcher.BeginInvoke(new Action(() => live.Text = v > 0 ? L.T("{0} дБ", "{0} dB", Math.Round(v)) : L.T("Тишина", "Silence"))));
             });
             leave = () => ctl.LiveDb(null);
         }
@@ -828,30 +864,40 @@ namespace PixelBuds
         // --- Подключение ---
 
         static readonly int[] rssiSteps = { -50, -62, -74 };
-        static readonly string[] rssiHints = { "Кейс у самого компьютера", "Кейс на столе рядом", "Кейс в той же комнате", "Везде, где ловит Bluetooth" };
+        static string RssiHint(int step)
+        {
+            switch (step)
+            {
+                case 0: return L.T("Кейс у самого компьютера", "Case right by the PC");
+                case 1: return L.T("Кейс на столе рядом", "Case on the desk nearby");
+                case 2: return L.T("Кейс в той же комнате", "Case in the same room");
+                default: return L.T("Везде, где ловит Bluetooth", "Anywhere in Bluetooth range");
+            }
+        }
 
         void LinkPage(StackPanel p)
         {
             Action run = null;
             var btn = Ui.Button("", true, () => run());
             btn.MinWidth = 112;
-            var here = new Row(Lead("laptop_windows"), "Этот компьютер", "", btn);
+            var here = new Row(Lead("laptop_windows"), L.T("Этот компьютер", "This PC"), "", btn);
             p.Children.Add(here);
             refresh.Add(() =>
             {
                 bool off = ctl.Link == Link.NoRadio, on = ctl.Link == Link.Connected, wait = ctl.Link == Link.Connecting || !off && !on && ctl.Arriving;
-                here.Sub.Text = wait ? "Подключаюсь…" : StatusText(ctl);
+                here.Sub.Text = wait ? L.T("Подключаюсь…", "Connecting…") : StatusText(ctl);
                 btn.Visibility = off || ctl.Device != null ? Visibility.Visible : Visibility.Collapsed;
                 run = off ? BluetoothSettings : on ? (Action)ctl.DisconnectNow : ctl.ConnectNow;
-                Ui.Caption(btn, off ? "Включить" : on ? "Отключить" : "Подключить");
+                Ui.Caption(btn, off ? L.T("Включить", "Turn on") : on ? L.T("Отключить", "Disconnect") : L.T("Подключить", "Connect"));
                 Ui.Paint(btn, !on && !ctl.KeyLost);        // при сбитом сопряжении главная кнопка — «Найти и сопрячь»
                 Ui.Enable(btn, !wait);
             });
 
             var info = Ui.Text("", Typo.BodyMedium, Theme.OnVariant);
-            var pair = Ui.Button("Найти и сопрячь", true, () => ctl.Pair(), true);
+            string seek = L.T("Найти и сопрячь", "Find and pair");
+            var pair = Ui.Button(seek, true, () => ctl.Pair(), true);
             var box = new StackPanel();
-            box.Children.Add(Ui.Text("Новое сопряжение", Typo.TitleMedium, Theme.OnSurface));
+            box.Children.Add(Ui.Text(L.T("Новое сопряжение", "New pairing"), Typo.TitleMedium, Theme.OnSurface));
             Put(box, info, 4); Put(box, pair, Dim.Pad);
             var pc = Card(box);
             Put(p, pc, Dim.Pad);
@@ -859,40 +905,55 @@ namespace PixelBuds
             {
                 bool again = ctl.Link == Link.Disconnected && ctl.KeyLost;
                 pc.Visibility = ctl.Link == Link.NotPaired || ctl.IsPairing || again ? Visibility.Visible : Visibility.Collapsed;
-                info.Text = Ui.Glue(!ctl.IsPairing && ctl.PairError != null ? ctl.PairError :
-                    (again ? "Наушники не узнают этот компьютер. Прежнее сопряжение удалится, создадим новое.\n\n" : "") +
-                    "Положите оба наушника в кейс и не закрывайте крышку. Держите кнопку на задней стороне кейса 3 секунды, пока индикатор не замигает белым.");
-                Ui.Caption(pair, ctl.IsPairing ? "Ищу наушники…" : "Найти и сопрячь");
+                info.Text = Ui.Glue(!ctl.IsPairing && ctl.PairError != null ? ctl.PairError() :
+                    (again ? L.T("Наушники не узнают этот компьютер. Прежнее сопряжение удалится, создадим новое.\n\n", "The earbuds don’t recognize this PC. The old pairing will be removed and a new one created.\n\n") : "") +
+                    L.T("Положите оба наушника в кейс и не закрывайте крышку. Держите кнопку на задней стороне кейса 3 секунды, пока индикатор не замигает белым.",
+                        "Put both earbuds in the case and leave the lid open. Press and hold the button on the back of the case for 3 seconds, until the light pulses white."));
+                Ui.Caption(pair, ctl.IsPairing ? L.T("Ищу наушники…", "Looking for earbuds…") : seek);
                 Ui.Enable(pair, !ctl.IsPairing);
             });
 
-            p.Children.Add(Label("Автоматически"));
-            var auto = AppToggle("bluetooth", "Подключать автоматически", "Когда наушники рядом с ПК", () => ctl.Config.Get("auto", true), v => ctl.Config.Set("auto", v));
+            var sample = Nav("earbuds", L.T("Посмотреть пример", "See a demo"), L.T("Как всё работает с наушниками", "How it works with earbuds"), null);
+            sample.Click = () => ShowSample();
+            Put(p, sample, Dim.Pad);
+            refresh.Add(() => sample.Visibility = ShowSample != null && ctl.Device == null ? Visibility.Visible : Visibility.Collapsed);
+
+            p.Children.Add(Label(L.T("Автоматически", "Automatic")));
+            var auto = AppToggle("bluetooth", L.T("Подключать автоматически", "Connect automatically"), L.T("Когда наушники рядом с ПК", "When the earbuds are near the PC"), () => ctl.Config.Get("auto", true), v => ctl.Config.Set("auto", v));
             Func<int> step = () => ctl.Config.Get("near", true) ? Array.IndexOf(rssiSteps, ctl.Config.Get("rssi", -62)) : 3;
-            var far = Choice(new[] { "Вплотную", "~1 метр", "~3 метра", "Любое" }, 4, step,
+            var far = Choice(new[] { L.T("Вплотную", "Up close"), L.T("~1 метр", "~1 meter"), L.T("~3 метра", "~3 meters"), L.T("Любое", "Any") }, 4, step,
                 i => { ctl.Config.Set("near", i != 3); if (i != 3) ctl.Config.Set("rssi", rssiSteps[i]); });
-            var dist = new Row(Lead("sensors"), "На каком расстоянии", "", null).Under(far, 0, 12);
+            var dist = new Row(Lead("sensors"), L.T("На каком расстоянии", "Connection distance"), "", null).Under(far, 0, 12);
             refresh.Add(() =>
             {
                 int? r = ctl.Scanner.Rssi ?? ctl.Scanner.CaseRssi;
                 dist.Visibility = ctl.Config.Get("auto", true) ? Visibility.Visible : Visibility.Collapsed;
                 int i = step();
-                dist.Sub.Text = ctl.Device == null ? "Заработает после сопряжения" :
-                    i == 3 || i >= 0 && ctl.Link == Link.Connected ? rssiHints[i] :
-                    r != null ? "Сигнал " + r.ToString().Replace('-', '−') + " дБм: " + (r >= ctl.Config.Get("rssi", -62) ? "достаточно близко" : "далеко") :
-                    ctl.Scanner.LidClosed ? "Кейс закрыт и молчит" : "Сигнала наушников не слышно";
+                string level = r.ToString().Replace('-', '−');
+                dist.Sub.Text = ctl.Device == null ? L.T("Заработает после сопряжения", "Works once the earbuds are paired") :
+                    i == 3 || i >= 0 && ctl.Link == Link.Connected ? RssiHint(i) :
+                    r >= ctl.Config.Get("rssi", -62) ? L.T("Сигнал {0} дБм: достаточно близко", "Signal {0} dBm: close enough", level) :
+                    r != null ? L.T("Сигнал {0} дБм: далеко", "Signal {0} dBm: too far", level) :
+                    ctl.Scanner.LidClosed ? L.T("Кейс закрыт и молчит", "The case is closed and silent") : L.T("Сигнала наушников не слышно", "No signal from the earbuds");
             });
+            bool login = ctl.Demo || Autostart.Enabled;
             p.Children.Add(Group(auto, dist,
-                AppToggle("power_settings_new", "Запускать вместе с Windows", null, () => Autostart.Enabled, v => { if (!ctl.Demo) Autostart.Enabled = v; }),
-                AppToggle("picture_in_picture_alt", "Карточка при открытии кейса", "Показывать заряд в углу экрана", () => ctl.Config.Get("popup", true), v => ctl.Config.Set("popup", v))));
+                AppToggle("power_settings_new", L.T("Запускать вместе с Windows", "Start with Windows"), null, () => login, v =>
+                {
+                    if (ctl.Demo) { login = v; return; }
+                    Autostart.Enabled = v;
+                    login = Autostart.Enabled;
+                    if (v && !login) WindowsSettings("startupapps", L.T("Включите автозапуск в параметрах Windows", "Turn on startup in Windows Settings"));
+                }),
+                AppToggle("picture_in_picture_alt", L.T("Карточка при открытии кейса", "Card when the case opens"), L.T("Показывать заряд в углу экрана", "Shows battery in the corner"), () => ctl.Config.Get("popup", true), v => ctl.Config.Set("popup", v))));
             var note = Note("");
             p.Children.Add(note);
             refresh.Add(() =>
             {
                 bool lost = ctl.Device != null && ctl.Link != Link.Connected && ctl.Config.Get("near", true) && !ctl.Auto.Trusted && !ctl.Scanner.LidClosed && ctl.Scanner.Rssi == null && ctl.Scanner.CaseRssi == null;
                 note.Visibility = dist.Visibility;
-                note.Text = Ui.Glue("Расстояние оценивается по силе сигнала, поэтому оно примерное: стены и тело его ослабляют." +
-                    (lost ? " Пока сигнала нет, приложение раз в минуту-две пробует подключиться." : ""));
+                note.Text = Ui.Glue(L.T("Расстояние оценивается по силе сигнала, поэтому оно примерное: стены и тело его ослабляют.", "Distance is estimated from signal strength, so it’s approximate: walls and your body weaken the signal.") +
+                    (lost ? L.T(" Пока сигнала нет, приложение раз в минуту-две пробует подключиться.", " While there’s no signal, the app tries to connect every minute or two.") : ""));
             });
 
             var list = new List<Morph>();
@@ -908,9 +969,9 @@ namespace PixelBuds
                 }
             if (list.Count > 1 || list.Count == 1 && ctl.Device == null)
             {
-                p.Children.Add(Label("Какие наушники ваши"));
+                p.Children.Add(Label(L.T("Какие наушники ваши", "Which earbuds are yours")));
                 p.Children.Add(Group(list.ToArray()));
-                p.Children.Add(Note("Выберите их здесь, если переименовали: по новому имени приложение их не узнаёт."));
+                p.Children.Add(Note(L.T("Выберите их здесь, если переименовали: по новому имени приложение их не узнаёт.", "If you renamed your earbuds, choose them here: the app can’t recognize them by a new name.")));
             }
         }
 
@@ -920,17 +981,17 @@ namespace PixelBuds
         {
             p.Children.Add(Offline());
             p.Children.Add(Group(
-                Toggle(Sid.InEar, "ear_sound", "Определять ношение", "Пауза, если снять наушник"),
-                Toggle(Sid.Multipoint, "devices", "Два устройства сразу", "Например, ПК и телефон"),
-                Toggle(Sid.TranslateAnc, "translate", "Шумодав при переводе", "Для живого перевода на телефоне"),
-                Toggle(Sid.Bedtime, "bedtime", "Режим сна", "Включается вместе с Pixel Watch")));
+                Toggle(Sid.InEar, "ear_sound", L.T("Определять ношение", "In-ear detection"), L.T("Пауза, если снять наушник", "Pauses when you remove an earbud")),
+                Toggle(Sid.Multipoint, "devices", L.T("Два устройства сразу", "Multipoint"), L.T("Например, ПК и телефон", "Two devices at once")),
+                Toggle(Sid.TranslateAnc, "translate", L.T("Шумодав при переводе", "ANC during translation"), L.T("Для живого перевода на телефоне", "For live translation on a phone")),
+                Toggle(Sid.Bedtime, "bedtime", L.T("Режим сна", "Bedtime mode"), L.T("Включается вместе с Pixel Watch", "Turns on with your Pixel Watch"))));
 
-            p.Children.Add(Label("Кейс"));
+            p.Children.Add(Label(CaseName));
             p.Children.Add(Group(
-                Toggle(Sid.CaseSounds, "volume_up", "Звуки кейса", "Зарядка и уровень заряда"),
-                Toggle(Sid.ReturnSound, "move_to_inbox", "Звук возврата в кейс", "Когда наушник встал на место")));
+                Toggle(Sid.CaseSounds, "volume_up", L.T("Звуки кейса", "Case sounds"), L.T("Зарядка и уровень заряда", "Charging and battery level")),
+                Toggle(Sid.ReturnSound, "move_to_inbox", L.T("Звук возврата в кейс", "Return-to-case sound"), L.T("Когда наушник встал на место", "When an earbud is in place"))));
 
-            p.Children.Add(Label("Цвет наушников"));
+            p.Children.Add(Label(L.T("Цвет наушников", "Earbud color")));
             var g = new Grid();
             for (int i = 0; i < Skin.All.Length; i++)
             {
@@ -943,13 +1004,18 @@ namespace PixelBuds
                 s.Children.Add(ring);
                 Put(s, Ui.Centered(sk.Name, on ? Typo.LabelMedium : Typo.BodySmall, on ? Theme.OnSurface : Theme.OnVariant), 4);
                 var b = new Morph { Child = s, Background = Brushes.Transparent, Rest = Dim.Over, Padding = new Thickness(0, 4, 0, 4) };
-                Ui.Clickable(b, sk.Name, () => { ctl.Config.Set("skin", sk.Id); SkinChanged(); });
+                Ui.Clickable(b, sk.Name, () => { ctl.Config.Set("skin", sk.Id); LookChanged(); });
                 b.Checked = () => on;
                 Grid.SetColumn(b, i); g.Children.Add(b);
             }
             p.Children.Add(Card(g));
 
-            p.Children.Add(Label("Об устройстве"));
+            // Названия языков не переводятся: свой должен найти и тот, кто не понимает нынешнего.
+            string[] langs = { "", "ru", "en" };
+            p.Children.Add(Label(L.T("Язык", "Language")));
+            p.Children.Add(Choice(new[] { L.T("Как в Windows", "System default"), "Русский", "English" }, 3, () => Array.IndexOf(langs, ctl.Config.Get("lang", "")), i => { ctl.Config.Set("lang", langs[i]); LookChanged(); }));
+
+            p.Children.Add(Label(L.T("Об устройстве", "About")));
             Func<int, string, Func<string>, Func<string>, Row> about = (side, name, version, serial) =>
             {
                 var r = new Row(new BudView(side, 28) { Margin = new Thickness(-2, 0, 0, 0) }, name, "", null);
@@ -958,16 +1024,17 @@ namespace PixelBuds
                     lock (ctl.State)
                     {
                         string v = version(), n = serial();
-                        r.Sub.Text = string.IsNullOrEmpty(v) && string.IsNullOrEmpty(n) ? "Данных пока нет" : "Прошивка " + (string.IsNullOrEmpty(v) ? "—" : v) + (string.IsNullOrEmpty(n) ? "" : ", № " + n);
+                        r.Sub.Text = string.IsNullOrEmpty(v) && string.IsNullOrEmpty(n) ? L.T("Данных пока нет", "No data yet") :
+                            L.T("Прошивка {0}", "Firmware {0}", string.IsNullOrEmpty(v) ? "—" : v) + (string.IsNullOrEmpty(n) ? "" : L.T(", № {0}", ", S/N {0}", n));
                     }
                 });
                 return r;
             };
             p.Children.Add(Group(
-                Toggle(Sid.AutoOta, "system_update", "Автообновление прошивки", "Обновления ставит телефон"),
-                about(-1, "Левый", () => ctl.State.FwLeft, () => ctl.State.SnLeft),
-                about(1, "Правый", () => ctl.State.FwRight, () => ctl.State.SnRight),
-                about(0, "Кейс", () => ctl.State.FwCase, () => ctl.State.SnCase)));
+                Toggle(Sid.AutoOta, "system_update", L.T("Автообновление прошивки", "Automatic firmware updates"), L.T("Обновления ставит телефон", "Installed by your phone")),
+                about(-1, LeftName, () => ctl.State.FwLeft, () => ctl.State.SnLeft),
+                about(1, RightName, () => ctl.State.FwRight, () => ctl.State.SnRight),
+                about(0, CaseName, () => ctl.State.FwCase, () => ctl.State.SnCase)));
         }
     }
 
@@ -1007,7 +1074,7 @@ namespace PixelBuds
 
             var x = new Morph { Width = 28, Height = 28, Rest = 14, Background = Theme.ContainerHigh, Ink = Theme.OnVariant, Child = Ui.Icon("\uE711", 10, Theme.OnVariant),
                 HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 26, 26, 0) };
-            Ui.Clickable(x, "Закрыть", close);
+            Ui.Clickable(x, L.T("Закрыть", "Close"), close);
             Children.Add(x);
             Refresh();
         }
@@ -1018,7 +1085,7 @@ namespace PixelBuds
         {
             bool on = ctl.Link == Link.Connected, here = on || ctl.Here || ctl.CaseOpen;
             name.Text = ctl.Name;
-            status.Text = on ? "Подключены" : ctl.Link == Link.Disconnected && !here && !ctl.KeyLost ? "Откройте кейс рядом с компьютером" : Flyout.StatusText(ctl);
+            status.Text = on ? L.T("Подключены", "Connected") : ctl.Link == Link.Disconnected && !here && !ctl.KeyLost ? L.T("Откройте кейс рядом с компьютером", "Open the case near your PC") : Flyout.StatusText(ctl);
             // Пока наушников нет, кейс на рисунке закрыт. Появились — крышка открывается, наушники расходятся по сторонам.
             left.Visibility = box.Visibility = right.Visibility = here ? Visibility.Visible : Visibility.Hidden;
             if (!here) return;
@@ -1059,7 +1126,7 @@ namespace PixelBuds
         public ConnectCard(Controller c, Action open)
         {
             ctl = c;
-            Title = "Заряд наушников";
+            Title = L.T("Заряд наушников", "Earbud battery");
             WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent; ShowInTaskbar = false;
             ShowActivated = false; Topmost = true; ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.Manual;
             Cursor = Cursors.Hand;

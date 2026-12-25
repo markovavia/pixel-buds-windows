@@ -423,7 +423,7 @@ namespace PixelBuds
 
             Tone(IMMDevice d)
             {
-                if (d == null) throw new FitException("Звук компьютера не идёт в наушники. Подключите их и проверьте ещё раз.");
+                if (d == null) throw FitException.NoSound();
                 client = Open<IAudioClient>(d);
                 var f = new WaveFormat { Tag = 1, Channels = 2, Rate = Bass.Rate, Bytes = Bass.Rate * 4, Block = 4, Bits = 16 };
                 client.Initialize(0, 0x88000000, 2000000, 0, ref f, IntPtr.Zero);       // общий режим, буфер 0,2 с; в формат устройства Windows переводит сама
@@ -656,20 +656,20 @@ namespace PixelBuds
 
     public static class Pairing
     {
-        static T Wait<T>(IAsyncOperation<T> op, int seconds)
+        internal static T Wait<T>(IAsyncOperation<T> op, int seconds)
         {
             var end = DateTime.UtcNow.AddSeconds(seconds);
             while (op.Status == AsyncStatus.Started)
             {
                 if (DateTime.UtcNow > end) { op.Cancel(); throw new TimeoutException("Windows не ответила вовремя"); }
-                Thread.Sleep(100);
+                Thread.Sleep(20);
             }
             if (op.Status == AsyncStatus.Error) throw op.ErrorCode;
             return op.GetResults();
         }
 
         /// Ищет Pixel Buds в режиме сопряжения и сопрягает их. Возвращает null при успехе или текст для пользователя.
-        public static string FindAndPair()
+        public static Func<string> FindAndPair()
         {
             DeviceInformation found = null;
             var ready = new ManualResetEvent(false);
@@ -694,7 +694,8 @@ namespace PixelBuds
             w.Added -= added; w.Updated -= updated; w.Removed -= removed;
             if (w.Status == DeviceWatcherStatus.Started || w.Status == DeviceWatcherStatus.EnumerationCompleted) w.Stop();
             Log.Write("Поиск для сопряжения: устройств рядом " + seen.Count + (ok ? ", наушники найдены" : ", наушников нет"));
-            if (!ok) return "Наушники не найдены. Проверьте, что крышка кейса открыта, а индикатор мигает белым, и попробуйте ещё раз.";
+            if (!ok) return () => L.T("Наушники не найдены. Проверьте, что крышка кейса открыта, а индикатор мигает белым, и попробуйте ещё раз.",
+                "No earbuds found. Make sure the case lid is open and the light is pulsing white, then try again.");
 
             var custom = found.Pairing.Custom;
             TypedEventHandler<DeviceInformationCustomPairing, DevicePairingRequestedEventArgs> accept = (s, a) => a.Accept();
@@ -702,8 +703,8 @@ namespace PixelBuds
             var r = Wait(custom.PairAsync(DevicePairingKinds.ConfirmOnly), 45);
             custom.PairingRequested -= accept;
             Log.Write("Сопряжение: " + r.Status);
-            return r.Status == DevicePairingResultStatus.Paired || r.Status == DevicePairingResultStatus.AlreadyPaired
-                ? null : "Windows не смогла выполнить сопряжение (" + r.Status + "). Попробуйте ещё раз.";
+            if (r.Status == DevicePairingResultStatus.Paired || r.Status == DevicePairingResultStatus.AlreadyPaired) return null;
+            return () => L.T("Windows не смогла выполнить сопряжение ({0}). Попробуйте ещё раз.", "Windows couldn’t pair the earbuds ({0}). Try again.", r.Status);
         }
     }
 }

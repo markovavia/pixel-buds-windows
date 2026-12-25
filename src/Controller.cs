@@ -17,7 +17,11 @@ namespace PixelBuds
     public enum Seal { Unknown, Good, Loose, Noisy, Unworn, InCase }
 
     /// Проверять посадку нельзя. Текст — для пользователя.
-    public class FitException : Exception { public FitException(string why) : base(why) { } }
+    public class FitException : Exception
+    {
+        public FitException(string ru, string en) : base(L.T(ru, en)) { }
+        public static FitException NoSound() { return new FitException("Звук компьютера не идёт в наушники. Подключите их и проверьте ещё раз.", "PC audio isn’t going to the earbuds. Connect them and check again."); }
+    }
 
     public class Controller
     {
@@ -158,7 +162,7 @@ namespace PixelBuds
                 rejects += manual ? 2 : 1;      // при ручном подключении наушники точно не выключаются
                 Log.Write("Наушники отвергли ключ сопряжения" + (manual ? " (ручное подключение)" : ""));
                 Auto.OnRejected(now);
-                if (KeyLost && !known && !manual) Notice("Наушники не узнают этот компьютер. Сопрягите их заново.");
+                if (KeyLost && !known && !manual) Notice(Stranger);
             }
 
             bool put, inside, cased;
@@ -291,27 +295,36 @@ namespace PixelBuds
             if (manual) Bt.EnableAudioServices(dev.Address);
         }
 
+        static string Stranger { get { return L.T("Наушники не узнают этот компьютер. Сопрягите их заново.", "The earbuds don’t recognize this PC. Pair them again."); } }
+
         public void ConnectNow()
         {
             var d = Device;
-            if (Demo || d == null) return;
+            if (d == null) return;
+            if (Demo)
+            {
+                Preview(Link.Connecting);
+                Task.Delay(1500).ContinueWith(t => { if (stop) return; Preview(Link.Connected); OpenClient(); });
+                return;
+            }
             manualUntil = DateTime.UtcNow.AddSeconds(20);
             Log.Write("Подключение по кнопке");
             Task.Run(() =>
             {
                 try { BeginConnect(d, true); wake.Set(); }
-                catch (Exception e) { Log.Write("Подключение: " + e); Toast("Не удалось подключиться"); }
+                catch (Exception e) { Log.Write("Подключение: " + e); Toast(L.T("Не удалось подключиться", "Couldn’t connect")); }
             });
             Task.Delay(15000).ContinueWith(t =>
             {
-                if (Link == Link.Disconnected) Toast(KeyLost ? "Наушники не узнают этот компьютер. Сопрягите их заново." : "Наушники не отвечают. Откройте кейс или наденьте их.");
+                if (Link == Link.Disconnected) Toast(KeyLost ? Stranger : L.T("Наушники не отвечают. Откройте кейс или наденьте их.", "The earbuds aren’t responding. Open the case or put them in your ears."));
             });
         }
 
         public void DisconnectNow()
         {
             var d = Device;
-            if (Demo || d == null) return;
+            if (d == null) return;
+            if (Demo) { var now = client; Preview(Link.Disconnected); if (now != null) now.Close(); return; }
             holdRequested = true;
             Log.Write("Отключение по кнопке");
             nextOpen = DateTime.UtcNow.AddSeconds(20);
@@ -321,17 +334,17 @@ namespace PixelBuds
                 {
                     var c = client;
                     if (c != null) c.Close();
-                    if (BtAudio.Request(d, false) <= 0) Toast("Не удалось отключиться");
+                    if (BtAudio.Request(d, false) <= 0) Toast(L.T("Не удалось отключиться", "Couldn’t disconnect"));
                     wake.Set();
                 }
-                catch (Exception e) { Log.Write("Отключение: " + e); Toast("Не удалось отключиться"); }
+                catch (Exception e) { Log.Write("Отключение: " + e); Toast(L.T("Не удалось отключиться", "Couldn’t disconnect")); }
             });
         }
 
         // --- Сопряжение ---
 
         public bool IsPairing { get; private set; }
-        public string PairError { get; private set; }
+        public Func<string> PairError { get; private set; }     // текст ошибки на том языке, который выбран сейчас
 
         public void Pair()
         {
@@ -341,19 +354,19 @@ namespace PixelBuds
             Changed();
             Task.Run(() =>
             {
-                string err;
+                Func<string> err;
                 try
                 {
                     err = stale == null || Bt.Forget(stale.Address) ? Pairing.FindAndPair() :
-                        "Не удалось удалить прежнее сопряжение. Удалите наушники в параметрах Bluetooth и попробуйте ещё раз.";
+                        () => L.T("Не удалось удалить прежнее сопряжение. Удалите наушники в параметрах Bluetooth и попробуйте ещё раз.", "Couldn’t remove the old pairing. Remove the earbuds in Bluetooth settings and try again.");
                 }
-                catch (Exception e) { Log.Write("Сопряжение: " + e); err = "Не удалось выполнить сопряжение."; }
+                catch (Exception e) { Log.Write("Сопряжение: " + e); err = () => L.T("Не удалось выполнить сопряжение. Попробуйте ещё раз.", "Couldn’t pair the earbuds. Try again."); }
                 PairError = err; IsPairing = false;
                 if (err == null)
                 {
                     Config.Set("device", "");
                     Config.Set("signalHits", 0);
-                    Notice("Наушники сопряжены, подключаюсь");
+                    Notice(L.T("Наушники сопряжены, подключаюсь", "Earbuds paired, connecting"));
                     wake.Set();
                     // Windows ставит звуковое устройство несколько секунд и обычно подключает его сама.
                     Task.Delay(6000).ContinueWith(t => { if (Link == Link.Disconnected) ConnectNow(); });
@@ -419,7 +432,7 @@ namespace PixelBuds
             ready = false;
             var t = DateTime.UtcNow.AddSeconds(4);
             if (t > nextOpen) nextOpen = t;
-            if (Demo && !stop) Task.Delay(200).ContinueWith(x => OpenClient());      // без наушников за связью следить некому
+            if (Demo && !stop && Link == Link.Connected) Task.Delay(200).ContinueWith(x => OpenClient());      // без наушников за связью следить некому
             wake.Set();
             Changed();
         }
@@ -434,7 +447,7 @@ namespace PixelBuds
             if (low < 0) return;
             if (inCase || low > 25) { lowWarned = 101; return; }
             int step = low <= 10 ? 10 : low <= 20 ? 20 : 101;
-            if (step < lowWarned) { lowWarned = step; Notice("Заряд наушников: " + low + "%"); }
+            if (step < lowWarned) { lowWarned = step; Notice(L.T("Заряд наушников: {0}%", "Earbud battery: {0}%", low)); }
         }
 
         // --- Настройки наушников ---
@@ -447,7 +460,7 @@ namespace PixelBuds
         public async void Set(int id, object value)
         {
             var c = client;
-            if (c == null || !ready) { Toast("Наушники не подключены"); return; }
+            if (c == null || !ready) { Toast(L.T("Наушники не подключены", "The earbuds aren’t connected")); return; }
             object before = c.State.Raw(id);
             c.State.Put(id, value);
             Changed();
@@ -472,8 +485,8 @@ namespace PixelBuds
                     lock (queued) if (queued.ContainsKey(id)) continue;     // уже выбрано новое значение
                     c.State.Put(id, before);
                     var r = e as RpcException;
-                    Toast(r != null && r.Status == 9 ? "Сначала наденьте наушники" :
-                          r != null ? "Наушники не приняли настройку" : "Нет связи с наушниками");
+                    Toast(r != null && r.Status == 9 ? L.T("Сначала наденьте наушники", "Put your earbuds in first") :
+                          r != null ? L.T("Наушники не приняли настройку", "The earbuds didn’t accept this setting") : L.T("Нет связи с наушниками", "No connection to the earbuds"));
                 }
             }
             Changed();
@@ -485,8 +498,8 @@ namespace PixelBuds
         {
             var c = client;
             if (c == null) return;
-            try { await c.TakeAudio(true); Log.Write("Звук переключён сюда"); Toast("Звук переключён на этот компьютер"); }
-            catch (Exception e) { Log.Write("Переключение звука: " + e.Message); Toast("Не удалось переключить звук"); return; }
+            try { await c.TakeAudio(true); Log.Write("Звук переключён сюда"); Toast(L.T("Звук переключён на этот компьютер", "Audio switched to this PC")); }
+            catch (Exception e) { Log.Write("Переключение звука: " + e.Message); Toast(L.T("Не удалось переключить звук", "Couldn’t switch the audio")); return; }
             await Task.Delay(3000);
             // Снова разрешаем переключение, иначе телефон не смог бы забрать звонок.
             try { await c.TakeAudio(false); }
@@ -505,7 +518,7 @@ namespace PixelBuds
         public async void Ring(bool left, bool right)
         {
             var dev = Device;
-            if (dev == null || Link != Link.Connected) { Toast("Наушники не подключены"); return; }
+            if (dev == null || Link != Link.Connected) { Toast(L.T("Наушники не подключены", "The earbuds aren’t connected")); return; }
             int epoch = ringEpoch;
             RingLeft = left; RingRight = right;
             Changed();
@@ -542,7 +555,7 @@ namespace PixelBuds
                 var r = ringer; ringer = null;
                 if (r != null) r.Close();
                 RingLeft = RingRight = false;
-                Toast("Не удалось отправить команду");
+                Toast(L.T("Не удалось отправить команду", "Couldn’t send the command"));
                 Changed();
             }
             finally { ringGate.Release(); }
@@ -599,7 +612,7 @@ namespace PixelBuds
             for (int round = 1; ; round++)
             {
                 var c = client;
-                if (c == null || !ready) throw new FitException("Наушники не на связи. Подключите их и проверьте ещё раз.");
+                if (c == null || !ready) throw new FitException("Наушники не на связи. Подключите их и проверьте ещё раз.", "The earbuds aren’t connected. Connect them and check again.");
                 Exception error = null;
                 try { await FitRound(c, open, say, stop); }
                 catch (Exception e) { error = e; }
@@ -608,7 +621,7 @@ namespace PixelBuds
                 if (error == null) return;
                 bool lost = error is IOException || error is SocketException || error is ObjectDisposedException;
                 if (!lost) ExceptionDispatchInfo.Capture(error).Throw();
-                if (round == 3) throw new FitException("Связь с наушниками всё время прерывается. Сядьте ближе к компьютеру и проверьте ещё раз.");
+                if (round == 3) throw new FitException("Связь с наушниками всё время прерывается. Сядьте ближе к компьютеру и проверьте ещё раз.", "The connection keeps dropping. Sit closer to the PC and check again.");
                 // Когда наушники вставляют в уши, они могут поменяться ролями, и связь на несколько секунд рвётся. Дожидаемся её и звука и начинаем заново.
                 Log.Write("Проверка посадки: " + error.Message + ", начну заново");
                 var until = DateTime.UtcNow.AddSeconds(20);
@@ -628,8 +641,8 @@ namespace PixelBuds
         {
             bool left, right, other;
             lock (c.State) { left = c.State.LeftInCase; right = c.State.RightInCase; other = c.State.OtherHostPlays; }
-            if (left && right) throw new FitException("Оба наушника лежат в кейсе. Наденьте их и проверьте ещё раз.");
-            if (other) throw new FitException("Сейчас играет другое устройство. Остановите на нём звук и проверьте ещё раз.");
+            if (left && right) throw new FitException("Оба наушника лежат в кейсе. Наденьте их и проверьте ещё раз.", "Both earbuds are in the case. Put them in your ears and check again.");
+            if (other) throw new FitException("Сейчас играет другое устройство. Остановите на нём звук и проверьте ещё раз.", "Another device is playing. Stop its audio and check again.");
             if (left && open.Contains(true)) say(true, Seal.InCase);
             if (right && open.Contains(false)) say(false, Seal.InCase);
             var sides = open.ToArray();
@@ -637,8 +650,8 @@ namespace PixelBuds
             if (!Demo)
             {
                 int volume; bool muted;
-                if (!BtAudio.Volume(Device, out volume, out muted)) throw new FitException("Звук компьютера не идёт в наушники. Подключите их и проверьте ещё раз.");
-                if (muted) throw new FitException("Звук наушников выключен в Windows. Включите его и проверьте ещё раз.");
+                if (!BtAudio.Volume(Device, out volume, out muted)) throw FitException.NoSound();
+                if (muted) throw new FitException("Звук наушников выключен в Windows. Включите его и проверьте ещё раз.", "The earbuds are muted in Windows. Unmute them and check again.");
                 Log.Write("Проверка посадки, громкость была " + volume + "%");
                 if (Config.Get("fitVolume", -1) < 0) Config.Set("fitVolume", volume);
                 BtAudio.SetVolume(Device, FitVolume);
@@ -788,7 +801,7 @@ namespace PixelBuds
             var x = await ReadExposure().ConfigureAwait(false);
             if (x == null || x.Week < 1) return;
             Config.Set("exposureDay", today);
-            Notice("Недельная норма громкости превышена: " + Math.Round(x.Week * 100) + "%");
+            Notice(L.T("Недельная норма громкости превышена: {0}%", "Weekly sound limit exceeded: {0}%", Math.Round(x.Week * 100)));
         }
 
         /// Текущая громкость в децибелах. null — перестать следить.

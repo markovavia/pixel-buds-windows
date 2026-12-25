@@ -399,12 +399,12 @@ namespace PixelBuds
                             io.Write(Frame(0xFF, 1, 4, 1));
                             Status((d[0] & 2) != 0, (d[0] & 1) != 0);
                         }
-                        else if (g == 0xFF && c == 2 && len >= 3 && d[1] == 4) Failed("Наушники отклонили команду");
+                        else if (g == 0xFF && c == 2 && len >= 3 && d[1] == 4) Failed(L.T("Наушники отклонили команду", "The earbuds rejected the command"));
                     }
                 }
             }
             catch (Exception e) { if (!closed) Log.Write("Fast Pair: " + e.Message); }
-            if (!closed) Failed("Связь с наушниками прервана");
+            if (!closed) Failed(L.T("Связь с наушниками прервана", "Lost the connection to the earbuds"));
         }
     }
 }

@@ -58,15 +58,16 @@ namespace PixelBuds
 
     public class Skin
     {
-        public string Id, Name;
+        public string Id, Ru, En;
         public double Hue, Chroma;
         public Color Shell;
+        public string Name { get { return L.T(Ru, En); } }
         public static readonly Skin[] All = {
-            new Skin { Id = "porcelain", Name = "Фарфор", Hue = 85, Chroma = 0.045, Shell = Color.FromRgb(0xF3, 0xF0, 0xE8) },
-            new Skin { Id = "hazel", Name = "Орех", Hue = 150, Chroma = 0.045, Shell = Color.FromRgb(0x6C, 0x74, 0x6B) },
-            new Skin { Id = "wintergreen", Name = "Мята", Hue = 165, Chroma = 0.085, Shell = Color.FromRgb(0xBC, 0xE0, 0xCD) },
-            new Skin { Id = "peony", Name = "Пион", Hue = 5, Chroma = 0.13, Shell = Color.FromRgb(0xF4, 0x6A, 0x87) },
-            new Skin { Id = "moonstone", Name = "Лунный", Hue = 262, Chroma = 0.075, Shell = Color.FromRgb(0x75, 0x82, 0xA0) }
+            new Skin { Id = "porcelain", Ru = "Фарфор", En = "Porcelain", Hue = 85, Chroma = 0.045, Shell = Color.FromRgb(0xF3, 0xF0, 0xE8) },
+            new Skin { Id = "hazel", Ru = "Орех", En = "Hazel", Hue = 150, Chroma = 0.045, Shell = Color.FromRgb(0x6C, 0x74, 0x6B) },
+            new Skin { Id = "wintergreen", Ru = "Мята", En = "Wintergreen", Hue = 165, Chroma = 0.085, Shell = Color.FromRgb(0xBC, 0xE0, 0xCD) },
+            new Skin { Id = "peony", Ru = "Пион", En = "Peony", Hue = 5, Chroma = 0.13, Shell = Color.FromRgb(0xF4, 0x6A, 0x87) },
+            new Skin { Id = "moonstone", Ru = "Лунный", En = "Moonstone", Hue = 262, Chroma = 0.075, Shell = Color.FromRgb(0x75, 0x82, 0xA0) }
         };
         public static Skin Find(string id) { foreach (var s in All) if (s.Id == id) return s; return All[0]; }
     }

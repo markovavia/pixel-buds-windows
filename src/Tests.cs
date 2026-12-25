@@ -1,4 +1,4 @@
-// Служебные режимы: самопроверка (--selftest), снимки экранов (--render), диагностика Bluetooth (--diag).
+// Служебные режимы: самопроверка (--selftest), снимки экранов (--render), логотипы для магазина (--logos), диагностика Bluetooth (--diag).
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -54,6 +54,7 @@ namespace PixelBuds
         /// part — номер раздела, с единицы: разделы не зависят друг от друга, поэтому их можно гонять одновременно, каждый в своём процессе. 0 — все подряд.
         public static int Run(string file, int part)
         {
+            L.Use("ru");        // проверки ищут кнопки по русским названиям, какой бы язык ни был в Windows
             int n = 0;
             Action<string, Action> run = (name, a) => { n++; if (part == 0 || part == n) Section(name, a); };
             run("Протокол", Protocol);
@@ -63,6 +64,8 @@ namespace PixelBuds
             run("Windows (только чтение)", Windows);
             run("Интерфейс", Interface);
             run("Правила вёрстки", Design);
+            run("Правила вёрстки, английский язык", () => { L.Use("en"); try { Design(); } finally { L.Use("ru"); } });
+            run("Microsoft Store", FromStore);
             log.AppendLine(fail == 0 ? "ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ: " + count : "ОШИБОК: " + fail + " из " + count);
             File.WriteAllText(file, log.ToString(), Encoding.UTF8);
             return fail;
@@ -431,6 +434,20 @@ namespace PixelBuds
             Check("пустое имя не совпадает со всеми", BtAudio.Request(new BtDevice { Address = 1, Name = "" }, true) == -1);
         }
 
+        /// В пакете — настоящие папка и автозапуск этого пакета. Обычному файлу проверять нечего, кроме того, что он не в пакете.
+        static void FromStore()
+        {
+            bool inside = Paths.Dir.Contains(@"\Packages\");
+            if (!Store.Packaged) { Check("обычный файл: данные не в пакете", !inside); return; }
+            Check("пакет: данные в его папке", inside);
+            bool was = Autostart.Enabled;
+            Autostart.Enabled = true;
+            Check("пакет: автозапуск включается", Autostart.Enabled);
+            Autostart.Enabled = false;
+            Check("пакет: автозапуск выключается", !Autostart.Enabled);
+            Autostart.Enabled = was;
+        }
+
         internal static IEnumerable<Morph> Buttons(object o)
         {
             var d = o as DependencyObject;
@@ -447,7 +464,7 @@ namespace PixelBuds
             Theme.Apply(Skin.All[0], false);
             var ctl = new Controller(new Config(false), true);
             var fly = new Flyout(ctl);
-            fly.SkinChanged = () => { Theme.Apply(Skin.Find(ctl.Config.Get("skin", "")), true); fly.Build(); };
+            fly.LookChanged = () => { L.Use(ctl.Config.Get("lang", "ru")); Theme.Apply(Skin.Find(ctl.Config.Get("skin", "")), true); fly.Build(); };
             ctl.Start();
             Check("симулятор готов", Pump.Until(() => ctl.Ready));
             Pump.For(50);
@@ -519,10 +536,16 @@ namespace PixelBuds
             Check("расстояние «любое»", !ctl.Config.Get("near", true));
             click("~3 метра", 0);
             Check("расстояние «~3 метра»", ctl.Config.Get("near", false) && ctl.Config.Get("rssi", 0) == -74);
+            click("Отключить", 0);
+            Check("пример: отключились и сами обратно не подключаемся", ctl.Link == Link.Disconnected && Pump.Until(() => !ctl.Ready) && !Pump.Until(() => ctl.Ready, 500));
+            click("Подключить", 0);
+            Check("пример: подключились снова", Pump.Until(() => ctl.Link == Link.Connected && ctl.Ready, 4000));
             click("Назад", 0); click("Настройки", 0); click("Пион", 0);
             Check("цвет наушников", ctl.Config.Get("skin", "") == "peony" && Theme.Skin.Id == "peony");
             click("Шумодав при переводе", 0);
             Check("шумодав при переводе", new PbMsg(FakeBuds.Last.Stored(Sid.TranslateAnc)).Msg(Sid.TranslateAnc).Int(1) == 0);
+
+            Languages(ctl, fly, click);
 
             foreach (Link link in Enum.GetValues(typeof(Link)))
                 foreach (string page in Snapshots.Pages)
@@ -549,6 +572,18 @@ namespace PixelBuds
             c3.Preview(Link.NoRadio); Pump.For(60);
             Check("Bluetooth выключен: на странице подключения есть кнопка «Включить»", shown("Включить") && !shown("Подключить"));
             c3.Preview(Link.Connected); Pump.For(60);
+
+            bool asked = false;
+            var c6 = new Controller(new Config(false), true);
+            var f6 = new Flyout(c6) { ShowSample = () => asked = true };
+            c6.Preview(Link.NoRadio); f6.Go("link"); Pump.For(60);
+            bool offered = Visible(f6.Content).Contains("Посмотреть пример");
+            Buttons(f6.Content).First(b => AutomationProperties.GetName(b) == "Посмотреть пример").Click();
+            Check("пример открывается без наушников и даже без Bluetooth", offered && asked);
+            c6.Preview(Link.Connected); Pump.For(60);
+            Check("с наушниками пример не предлагается", !Visible(f6.Content).Contains("Посмотреть пример"));
+            f6.Sample = true; f6.Go("main"); Pump.For(60);
+            Check("в примере сказано, что наушники не подключены", Visible(f6.Content).Contains("Пример: наушники не подключены"));
 
             // Плашка на вложенных страницах: что случилось и кнопка, которая это исправит.
             var c5 = new Controller(new Config(false), true);
@@ -592,6 +627,49 @@ namespace PixelBuds
             Check("карточка: автоподключение выключено", Visible(new CardView(c3, () => { })).Contains("Кейс открыт"));
             c3.Config.Set("auto", true);
             ctl.Stop();
+        }
+
+        /// Русские буквы там, где их видно или слышно: надписи, имена для экранного диктора, подсказки.
+        static IEnumerable<string> Russian(DependencyObject root)
+        {
+            foreach (var o in Shown(root))
+            {
+                var t = o as System.Windows.Controls.TextBlock;
+                var e = o as FrameworkElement;
+                var tip = e == null ? null : e.ToolTip as System.Windows.Controls.ToolTip;
+                foreach (string s in new[] { t == null ? "" : t.Text, AutomationProperties.GetName(o), AutomationProperties.GetHelpText(o), tip == null ? "" : ((System.Windows.Controls.TextBlock)tip.Content).Text })
+                    if (s != "Русский" && Russian(s)) yield return s;       // название языка не переводится
+            }
+        }
+        static bool Russian(string s) { return s.Any(c => c >= 'А' && c <= 'я' || c == 'ё' || c == 'Ё'); }
+
+        static void Languages(Controller ctl, Flyout fly, Action<string, int> click)
+        {
+            Func<bool> russian = () => { Lay(fly, 1032); return Russian((DependencyObject)fly.Content).Any(); };
+            click("English", 0);
+            Check("язык: выбрали английский, окно сразу по-английски", ctl.Config.Get("lang", "") == "en" && Visible(fly.Content).Contains("Settings") && !russian());
+            click("Back", 0); click("Sound", 0); click("Equalizer", 0); click("Light bass", 0);
+            Check("язык: дробные числа с точкой", BudsState.EqFromMsg(ctl.State.Msg(Sid.Eq))[0] == -4 && L.T("", "{0}", 1.5) == "1.5");
+            Check("язык: карточка по-английски", Visible(new CardView(ctl, () => { })).Contains("Connected"));
+            using (var m = Tray.Menu(ctl, () => { }, () => { }))
+            {
+                Tray.Fill(m, ctl, () => { }, () => { });
+                Check("язык: меню значка по-английски", m.Items.Count > 5 && !m.Items.Cast<System.Windows.Forms.ToolStripItem>().Any(x => Russian(x.Text ?? "")));
+            }
+            click("Back", 0); click("Back", 0); click("Settings", 0); click("Русский", 0);
+            Check("язык: вернули русский", ctl.Config.Get("lang", "") == "ru" && Visible(fly.Content).Contains("Настройки") && russian() && L.T("{0}", "", 1.5) == "1,5");
+
+            bool fits = true;
+            foreach (string id in new[] { "ru", "en" })
+                foreach (int mode in Flyout.AncOrder)
+                {
+                    L.Use(id);
+                    ctl.State.Put(Sid.Anc, (long)mode);
+                    // Самый длинный вариант: по сто процентов везде.
+                    fits &= System.Text.RegularExpressions.Regex.Replace(Tray.Tip(ctl), @"\d+%|—", "100%").Length <= 63;
+                }
+            L.Use("ru");
+            Check("подсказка значка помещается целиком на обоих языках", fits);
         }
 
         /// Раскладывает окно так, как оно встало бы на экране с такой высотой рабочей области.
@@ -673,7 +751,7 @@ namespace PixelBuds
             var lost = new Controller(new Config(false), true); lost.Preview(Link.Disconnected, true); states.Add(lost);
             foreach (var c in states)
             {
-                var f = new Flyout(c);
+                var f = new Flyout(c) { ShowSample = () => { } };
                 f.Height = 1032; f.Go("main");
                 foreach (string page in Snapshots.Pages)
                 {
@@ -700,11 +778,12 @@ namespace PixelBuds
                 rule("проверка посадки: кнопка на каждом шаге на месте", came && Math.Abs(Place(key(until), (Visual)fit.Content).Top - top) < 0.5, press + " → " + until);
                 Rules(fit, "fit, " + press + " → " + until, rule);
             };
-            stage("Начать проверку", "Начать проверку");        // играет другое устройство
+            string begin = L.T("Начать проверку", "Start check"), halt = L.T("Остановить", "Stop");
+            stage(begin, begin);        // играет другое устройство
             live.TakeAudio(); FakeBuds.Last.Battery(86, 92, false);
             Pump.Until(() => !live.State.OtherHostPlays && !live.State.RightInCase);
-            FakeBuds.Last.FitTime = 60000; stage("Начать проверку", "Остановить"); stage("Остановить", "Начать проверку");
-            FakeBuds.Last.FitTime = 50; key("Начать проверку").Click(); Pump.For(400); Lay(fit, 1032); Rules(fit, "fit, итог", rule);
+            FakeBuds.Last.FitTime = 60000; stage(begin, halt); stage(halt, begin);
+            FakeBuds.Last.FitTime = 50; key(begin).Click(); Pump.For(400); Lay(fit, 1032); Rules(fit, "fit, итог", rule);
             live.Stop();
             foreach (var r in wrong) Check(r.Key + (r.Value.Count == 0 ? "" : " — " + r.Value.Count + ": " + string.Join("; ", r.Value.Distinct().Take(6))), r.Value.Count == 0);
         }
@@ -715,6 +794,7 @@ namespace PixelBuds
             Func<FrameworkElement, Rect> box = e => Place(e, root);
             Func<double, double, bool> same = (a, b) => Math.Abs(a - b) < 0.6;
             double prev = double.NaN;
+            if (L.English) foreach (string s in Russian(root).DefaultIfEmpty("")) rule("в английском окне нет русских букв", s == "", at + " «" + s + "»");
             foreach (FrameworkElement e in f.body.Children)
             {
                 if (e.Visibility != Visibility.Visible) continue;
@@ -741,6 +821,8 @@ namespace PixelBuds
                 var b = box(m);
                 string name = at + " «" + AutomationProperties.GetName(m) + "»";
                 if (m.Background == Theme.Container || m.Background == Theme.PrimaryCont) rule("плашки от поля до поля: 16 слева и справа", same(b.Left, Dim.Pad) && same(b.Right, Dim.Wide - Dim.Pad), name + " " + b);
+                var says = m.Child as System.Windows.Controls.TextBlock;
+                if (says != null) rule("подпись не прижата к краям кнопки: по 8 с каждой стороны", says.DesiredSize.Width + 16 <= b.Width + 0.5, name + " " + (b.Width - says.DesiredSize.Width) / 2);
                 if (m.Click != null) rule("цели не меньше 40", b.Width >= Dim.Small - 0.5 && b.Height >= Dim.Small - 0.5, name + " " + b.Size);
                 var panel = VisualTreeHelper.GetParent(m) as System.Windows.Controls.Panel;
                 if (panel != null && m.Click != null)
@@ -803,9 +885,10 @@ namespace PixelBuds
     {
         public static readonly string[] Pages = { "main", "sound", "eq", "touch", "find", "fit", "health", "link", "more" };
 
-        public static int Run(string dir)
+        public static int Run(string dir, string lang)
         {
             Directory.CreateDirectory(dir);
+            L.Use(lang);
             Theme.NoAnim = true;
             Pump.Attach();
             Theme.Apply(Skin.All[0], false);
@@ -866,7 +949,7 @@ namespace PixelBuds
                 var f = new Flyout(ctl) { Height = tall };
                 f.Go("main"); f.Go("fit");
                 SelfTest.Lay(f, tall);
-                SelfTest.Buttons(f.Content).First(b => AutomationProperties.GetName(b) == "Начать проверку").Click();
+                SelfTest.Buttons(f.Content).First(b => AutomationProperties.GetName(b) == L.T("Начать проверку", "Start check")).Click();
                 Pump.For(300);
                 Save((FrameworkElement)f.Content, (int)f.Width, tall, Path.Combine(dir, "fit-porcelain-" + (done ? "done" : "running") + ".png"));
                 f.Go("main");
@@ -879,7 +962,7 @@ namespace PixelBuds
         static void Shoot(Controller ctl, string skin, bool dark, string dir, string suffix, params string[] pages)
         {
             Theme.Apply(Skin.Find(skin), dark);
-            var f = new Flyout(ctl) { Height = tall };
+            var f = new Flyout(ctl) { Height = tall, ShowSample = () => { } };
             f.Go("main");
             foreach (string page in pages)
             {
@@ -935,12 +1018,47 @@ namespace PixelBuds
             var win = e.Parent as Window;
             if (win != null) win.Content = null;
             e.Measure(new Size(w, h)); e.Arrange(new Rect(0, 0, w, h)); e.UpdateLayout();
-            var bmp = new RenderTargetBitmap((int)(w * k), (int)(h * k), 96 * k, 96 * k, PixelFormats.Pbgra32);
-            bmp.Render(e);
+            Png(e, (int)(w * k), (int)(h * k), k, file);
+            if (win != null) win.Content = e;
+        }
+
+        static void Png(Visual v, int w, int h, double k, string file)
+        {
+            var bmp = new RenderTargetBitmap(w, h, 96 * k, 96 * k, PixelFormats.Pbgra32);
+            bmp.Render(v);
             var enc = new PngBitmapEncoder();
             enc.Frames.Add(BitmapFrame.Create(bmp));
             using (var s = File.Create(file)) enc.Save(s);
-            if (win != null) win.Content = e;
+        }
+
+        /// Логотипы для пакета Microsoft Store: тот же рисунок, что на значке программы, во всех размерах, которые просит Windows.
+        public static int Logos(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            Theme.Apply(Skin.All[0], false);
+            foreach (int k in new[] { 100, 125, 150, 200, 400 })
+            {
+                Logo(dir, "StoreLogo.scale-" + k, 50 * k / 100.0, 1);
+                Logo(dir, "Square44x44Logo.scale-" + k, 44 * k / 100.0, 1);
+                Logo(dir, "Square150x150Logo.scale-" + k, 150 * k / 100.0, 0.6);
+            }
+            foreach (int px in new[] { 16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256 })
+                foreach (string plate in new[] { "", "_altform-unplated", "_altform-lightunplated" }) Logo(dir, "Square44x44Logo.targetsize-" + px + plate, px, 1);
+            return 0;
+        }
+
+        /// part — какую часть картинки занимает значок, остальное — поля.
+        static void Logo(string dir, string name, double size, double part)
+        {
+            int px = (int)Math.Ceiling(size);
+            double n = px * part, k = n / 108, edge = (px - n) / 2;
+            var v = new DrawingVisual();
+            using (var dc = v.RenderOpen())
+            {
+                dc.DrawRoundedRectangle(new LinearGradientBrush(Color.FromRgb(0x8F, 0xC9, 0xAD), Color.FromRgb(0x4E, 0x8A, 0x70), 60), null, new Rect(edge, edge, n, n), n * 0.24, n * 0.24);
+                BudsArt.Device(dc, -1, new Point(edge + n * 0.47 + 4 * k, edge + n * 0.51 - 2 * k), k, false);
+            }
+            Png(v, px, px, 1, Path.Combine(dir, name + ".png"));
         }
 
         static void Card(Controller ctl, string file)
