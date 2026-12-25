@@ -11,6 +11,7 @@ Unofficial and not affiliated with Google. Available in English and Russian.
 ## Features
 
 - **A card when you open the case.** The case, both earbuds, and their battery levels appear in the corner of the screen. You don't have to take the earbuds out.
+- **A live picture.** The lid opens and closes, the earbuds fly out of the case and back in along with the real ones, and the light glows just as it does on the case.
 - **Auto-connect** when the earbuds are nearby. You choose the distance: up close, about 1 meter, about 3 meters, or any.
 - **Noise control:** noise cancellation, adaptive, transparency, and off, in the window and in the tray menu.
 - **Sound:** an equalizer with six presets and your own setting, balance, mono audio, volume EQ, and conversation detection.
@@ -20,9 +21,10 @@ Unofficial and not affiliated with Google. Available in English and Russian.
 - **Hearing wellness:** current loudness, and exposure for the day and the week.
 - **Notifications** when the battery drops to 20% and 10%.
 - **Light and dark themes** that follow Windows, and five colors to match your earbuds.
+- **One-click updates.** Once a day, the app checks whether a new version is out.
 - **English and Russian.** The app follows your Windows language, and you can pick the other one in the settings.
 
-<img src="docs/card.en.png" width="360" alt="Card with the battery of the case and both earbuds">
+<img src="docs/card.en.gif" width="360" alt="The card: the case opens, the earbuds fly out and back in, the case closes">
 
 ## Requirements
 
@@ -32,21 +34,22 @@ Unofficial and not affiliated with Google. Available in English and Russian.
 
 ## Installation
 
-1. Download `PixelBuds.exe` from the [latest release](https://github.com/markovavia/pixel-buds-windows/releases/latest) and put it in the folder where it will stay. This single file is the whole app.
-2. Run it. The app isn't signed, so Windows may warn that it doesn't recognize it: select **More info → Run anyway**. On the first run, the app turns on starting with Windows.
-3. If the earbuds aren't paired with the computer yet, put them in the case, open the lid, and hold the case button for 3 seconds. Then select **PC connection → Find and pair** in the app.
+1. Download `PixelBuds.exe` from the [latest release](https://github.com/markovavia/pixel-buds-windows/releases/latest). This single file is the whole app.
+2. Run it. The app isn't signed, so Windows may warn that it doesn't recognize it: select **More info → Run anyway**.
+3. Select **Install**. The app copies itself to a permanent folder and appears in the Start menu. It doesn't need administrator rights, and you can delete the downloaded file. You can also skip installing: then put the file in the folder where it will stay. Either way, the app will start with Windows.
+4. If the earbuds aren't paired with the computer yet, put them in the case, open the lid, and hold the case button for 3 seconds. Then select **PC connection → Find and pair** in the app.
 
 If you'd rather not run a ready-made file, [build it yourself](#building) with one command. A Microsoft Store version is on the way.
 
-If you renamed your earbuds, choose them at the bottom of the **PC connection** page. If you moved `PixelBuds.exe`, run it once from the new folder so that Windows starts it from there.
+If you renamed your earbuds, choose them at the bottom of the **PC connection** page. If the app isn't installed and you moved `PixelBuds.exe`, run it once from the new folder so that Windows starts it from there.
 
-**To update,** choose **Exit** in the tray menu and replace `PixelBuds.exe` with the new one. Your settings stay.
+**To update,** wait until the app tells you about a new version, then select **Update** in its window. Your settings stay. To check yourself or to turn the daily check off, go to the **App** section in the settings. The app only takes published releases from this repository and verifies the file's checksum.
 
-**To uninstall,** turn off **PC connection → Start with Windows**, choose **Exit** in the tray menu, then delete `PixelBuds.exe` and the folder `%LOCALAPPDATA%\PixelBudsPC`.
+**To uninstall,** open **Settings → Apps → Installed apps**, find Pixel Buds for Windows, and select **Uninstall**. This also deletes the app's settings and log. If you didn't install it, turn off **PC connection → Start with Windows**, choose **Exit** in the tray menu, then delete `PixelBuds.exe` and the folder `%LOCALAPPDATA%\PixelBudsPC`.
 
 ## How it works
 
-- **You open the case near the computer.** The card appears in the lower-right corner in one to three seconds, and the battery levels follow in another two or three. Close the case, and the card goes away. To turn it off, use **PC connection → Card when the case opens**.
+- **You open the case near the computer.** The card appears in the lower-right corner in one to three seconds, and the battery levels follow in another two or three. When you take an earbud out or put it back, the card shows the same, and comes back if it was already gone. Close the case, and the card shows that too, then goes away. To turn it off, use **PC connection → Card when the case opens**.
 - **The earbuds connect while they're still in the open case,** and Windows may switch the audio to them. It switches back when you close the case. To keep the card but not connect the earbuds from the case, turn off **Connect automatically**. The card will then show the last known battery levels.
 - **The main window** opens when you click the tray icon or the card. It opens by itself only until the earbuds are paired.
 
@@ -58,7 +61,7 @@ If you renamed your earbuds, choose them at the bottom of the **PC connection** 
 | Find earbuds | a loud sound in the left or right one |
 | Hearing wellness | loudness and weekly exposure, volume notifications |
 | PC connection | auto-connect, distance, startup, the card, pairing |
-| Settings (the gear) | in-ear detection, multipoint, bedtime mode, case sounds, earbud color, language, firmware |
+| Settings (the gear) | in-ear detection, multipoint, bedtime mode, case sounds, earbud color, language, updates, firmware |
 
 Until the earbuds are paired, the **PC connection** page also has **See a demo**: the same window with simulated earbuds.
 
@@ -66,7 +69,7 @@ Until the earbuds are paired, the **PC connection** page also has **See a demo**
 
 On real Pixel Buds Pro 2: pairing, auto-connect, battery, the card when the case opens, noise control, the eartip seal check, and multipoint.
 
-The other settings are written in the same way, but so far they've been tested only on the built-in simulator. The same goes for the find sound and **Switch audio to this PC**.
+The other settings are written in the same way, but so far they've been tested only on the built-in simulator. The same goes for the find sound, **Switch audio to this PC**, and the live picture on the card.
 
 ## Troubleshooting
 
@@ -83,7 +86,7 @@ The other settings are written in the same way, but so far they've been tested o
 
 ## Privacy
 
-The app never goes online and sends nothing anywhere: it talks only to the earbuds over Bluetooth. Its settings and log stay on your computer in `%LOCALAPPDATA%\PixelBudsPC`. See the [privacy policy](PRIVACY.md) for details.
+The app collects nothing. It talks to the earbuds over Bluetooth and goes online only for updates: once a day it asks GitHub for the number of the latest version. You can turn this off. Its settings and log stay on your computer in `%LOCALAPPDATA%\PixelBudsPC`. See the [privacy policy](PRIVACY.md) for details.
 
 Before you share the log, a `--diag` report, or a screenshot, remove personal details. The name of the earbuds often contains the owner's name, the report lists the names and addresses of all your Bluetooth devices, and the bottom of the settings page shows serial numbers.
 

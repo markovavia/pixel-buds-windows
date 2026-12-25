@@ -13,7 +13,7 @@ Buds Tray — неофициальное приложение для наушн�
 
 Нужны Pixel Buds Pro 2 и компьютер с Bluetooth, для карточки при открытии кейса — с Bluetooth 5. С другими моделями приложение не проверялось.
 
-Откройте кейс рядом с компьютером, и в углу экрана появится карточка с зарядом. Дальше наушники подключатся сами. Расстояние, на котором это происходит, выбираете вы, а автоподключение можно выключить.
+Откройте кейс рядом с компьютером, и в углу экрана появится карточка с зарядом. Рисунок на ней повторяет то, что происходит с настоящими наушниками: крышка открывается, наушники вылетают и встают на место, индикатор светит так же. Дальше наушники подключатся сами. Расстояние, на котором это происходит, выбираете вы, а автоподключение можно выключить.
 
 В приложении можно:
 • переключать шумодав, адаптивный режим и прозрачность
@@ -90,7 +90,7 @@ Buds Tray is an unofficial app for Google Pixel Buds Pro 2. It sits in the Windo
 
 You need Pixel Buds Pro 2 and a PC with Bluetooth. The card that appears when you open the case needs Bluetooth 5. Other models haven't been tested.
 
-Open the case near your PC, and a card with the battery levels appears in the corner of the screen. The earbuds then connect by themselves. You choose how close they need to be, and you can turn auto-connect off.
+Open the case near your PC, and a card with the battery levels appears in the corner of the screen. Its picture follows the real thing: the lid opens, the earbuds fly out and back in, and the light glows the same way. The earbuds then connect by themselves. You choose how close they need to be, and you can turn auto-connect off.
 
 In the app you can:
 • switch between noise cancellation, adaptive, and transparency
