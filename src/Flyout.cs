@@ -37,6 +37,8 @@ namespace PixelBuds
         public Action LookChanged = delegate { };       // выбрали другой цвет или язык
         public Action ShowSample;       // открыть окно-пример
         public bool Sample;             // это и есть пример: наушники ненастоящие
+        Updater updates;                // null — обновляться самим не нужно
+        Func<bool> install;             // ставит программу на компьютер
 
         public Flyout(Controller c)
         {
@@ -65,6 +67,12 @@ namespace PixelBuds
             Build();
         }
 
+        /// Окно узнаёт, как обновлять и устанавливать программу.
+        public void Attach(Updater u, Func<bool> put) { updates = u; install = put; u.Changed += Queue; }
+
+        /// При первом запуске спрашиваем, установить ли программу. Пока не ответят, вопрос встречает в окне каждый раз.
+        public bool Asking { get { return install != null && ctl.Config.Get("place", "") == "ask"; } }
+
         void Queue()
         {
             if (queued) return;
@@ -88,6 +96,7 @@ namespace PixelBuds
             Height = wa.Height; Left = wa.Right - Width; Top = wa.Top;
             page = "main"; scroll = null;
             Go("main");
+            if (Asking) Go("install");
             Show(); Activate();
             slow.Start();
             if (Theme.Still) return;
@@ -115,7 +124,7 @@ namespace PixelBuds
 
         void Leave() { var l = leave; leave = null; if (l != null) l(); }
 
-        void Snack(string text)
+        public void Snack(string text)
         {
             if (!IsVisible) return;
             snack.Children.Clear();
@@ -136,7 +145,7 @@ namespace PixelBuds
 
         // --- Переходы ---
 
-        static string Above(string p) { return p == "main" ? null : p == "eq" || p == "fit" ? "sound" : "main"; }
+        string Above(string p) { return p == "main" ? null : p == "eq" || p == "fit" ? "sound" : p == "install" && !Asking ? "more" : "main"; }
 
         /// На уровень выше. false — уже на главном экране.
         bool Back() { string up = Above(page); if (up != null) Go(up); return up != null; }
@@ -162,6 +171,7 @@ namespace PixelBuds
                 case "fit": title = L.T("Проверка посадки", "Eartip seal check"); Fit(body); break;
                 case "health": title = L.T("Здоровье слуха", "Hearing wellness"); Health(body); break;
                 case "link": title = L.T("Подключение к ПК", "PC connection"); LinkPage(body); break;
+                case "install": title = L.T("Установка", "Installation"); InstallPage(body); break;
                 case "more": title = L.T("Настройки", "Settings"); More(body); break;
                 default: Main(body); break;
             }
@@ -420,6 +430,12 @@ namespace PixelBuds
             Battery(g, 1, 0, CaseName, () => ctl.State.Case, () => false);
             Battery(g, 2, 1, RightName, () => ctl.State.Right, () => ctl.State.RightInCase);
             Put(p, g, Dim.Gap);
+            if (updates != null)
+            {
+                var row = UpdateRow();
+                Put(p, row, Dim.Pad);
+                refresh.Add(() => row.Visibility = updates.Found != null ? Visibility.Visible : Visibility.Collapsed);
+            }
             Put(p, Offer(), Dim.Section);
             Put(p, Anc(), Dim.Section);
             Put(p, Group(
@@ -446,6 +462,7 @@ namespace PixelBuds
                 int level; bool there, charging, wireless, stale;
                 lock (ctl.State) { var c = cell(); level = c.Level; charging = c.Charging; wireless = c.Wireless; stale = c.Stale; there = inCase(); }
                 bool known = level >= 0 && ctl.Live;
+                ring.Show(Pose.Of(ctl), true);
                 ring.Set(known ? level : -1, known && charging && !stale, stale, !ctl.Live || side != 0 && ctl.Ready && level < 0);
                 pct.Text = !known ? "—" : stale ? L.T("было {0}%", "was {0}%", level) : level + "%";
                 pct.Foreground = known && !stale ? Theme.OnSurface : Theme.OnVariant;
@@ -1015,6 +1032,8 @@ namespace PixelBuds
             p.Children.Add(Label(L.T("Язык", "Language")));
             p.Children.Add(Choice(new[] { L.T("Как в Windows", "System default"), "Русский", "English" }, 3, () => Array.IndexOf(langs, ctl.Config.Get("lang", "")), i => { ctl.Config.Set("lang", langs[i]); LookChanged(); }));
 
+            if (!Sample) About(p);
+
             p.Children.Add(Label(L.T("Об устройстве", "About")));
             Func<int, string, Func<string>, Func<string>, Row> about = (side, name, version, serial) =>
             {
@@ -1036,17 +1055,71 @@ namespace PixelBuds
                 about(1, RightName, () => ctl.State.FwRight, () => ctl.State.SnRight),
                 about(0, CaseName, () => ctl.State.FwCase, () => ctl.State.SnCase)));
         }
+
+        // --- Сама программа ---
+
+        /// Версия программы, обновление и установка.
+        void About(StackPanel p)
+        {
+            p.Children.Add(Label(L.T("Приложение", "App")));
+            if (updates == null) { p.Children.Add(new Row(Lead("system_update"), L.T("Версия {0}", "Version {0}", Setup.Version), Store.Packaged ? L.T("Обновляет Microsoft Store", "Updated by Microsoft Store") : null, null)); return; }
+            var rows = new List<Morph> { UpdateRow(), AppToggle("notifications", L.T("Искать обновления", "Look for updates"), L.T("Раз в сутки, на GitHub", "Once a day, on GitHub"), () => updates.Auto, v => updates.Auto = v) };
+            if (!Setup.Real.Here) rows.Add(Nav("laptop_windows", L.T("Установить на компьютер", "Install on this PC"), L.T("Сейчас запущен отдельный файл", "Running as a standalone file"), "install"));
+            p.Children.Add(Group(rows.ToArray()));
+        }
+
+        /// Какая версия стоит, есть ли новее, и кнопка: проверить или обновить.
+        Row UpdateRow()
+        {
+            var btn = Ui.Button("", true, () => { if (updates.State == Upd.Available) updates.Install(); else updates.Check(true); });
+            btn.MinWidth = 112;
+            var row = new Row(Lead("system_update"), "", "", btn);
+            refresh.Add(() =>
+            {
+                var s = updates.State;
+                bool have = updates.Found != null;
+                row.Title.Text = L.T("Версия {0}", "Version {0}", have ? updates.Found.Version : Setup.Version);
+                row.Sub.Text = updates.Error != null ? updates.Error() : s == Upd.Checking ? L.T("Проверяю…", "Checking…") : s == Upd.Installing ? L.T("Обновляю…", "Updating…") :
+                    have ? L.T("Можно обновить", "Ready to install") : s == Upd.Latest ? L.T("Новее пока нет", "You’re up to date") : Checked(updates.Last);
+                Ui.Caption(btn, have ? L.T("Обновить", "Update") : L.T("Проверить", "Check"));
+                Ui.Paint(btn, have);
+                Ui.Enable(btn, s != Upd.Checking && s != Upd.Installing);
+            });
+            return row;
+        }
+
+        static string Checked(DateTime? at)
+        {
+            if (at == null) return L.T("Ещё не проверяли", "Not checked yet");
+            var t = at.Value.ToLocalTime();
+            int days = (DateTime.Today - t.Date).Days;
+            return days <= 0 ? L.T("Проверено сегодня", "Checked today") : days == 1 ? L.T("Проверено вчера", "Checked yesterday") : L.T("Проверено {0}", "Checked {0}", t.ToString("M", L.Culture));
+        }
+
+        void InstallPage(StackPanel p)
+        {
+            var box = new StackPanel();
+            box.Children.Add(Ui.Text(L.T("Установить на этот компьютер?", "Install on this PC?"), Typo.TitleMedium, Theme.OnSurface));
+            Put(box, Ui.Text(Ui.Glue(L.T("Программа скопирует себя в постоянную папку и появится в меню «Пуск» и в списке установленных программ, откуда её можно удалить. Скачанный файл больше не понадобится.",
+                "The app will copy itself to a permanent folder and appear in the Start menu and in your list of installed apps, where you can uninstall it. You won’t need the downloaded file anymore.")), Typo.BodyMedium, Theme.OnVariant), 4);
+            Put(box, Ui.Button(L.T("Установить", "Install"), true, () => { if (!install()) Snack(L.T("Не удалось установить", "Couldn’t install the app")); }, true), Dim.Pad);
+            bool ask = Asking;
+            if (ask) Put(box, Ui.Button(L.T("Не устанавливать", "Don’t install"), false, () => { ctl.Config.Set("place", "here"); Go("main"); }, true), Dim.Gap);
+            p.Children.Add(Card(box));
+            if (ask) p.Children.Add(Note(L.T("Без установки программа работает так же, только не удаляйте и не переносите её файл. Установить можно и потом, в настройках.",
+                "The app works the same without installing, as long as you keep its file where it is. You can install it later in Settings.")));
+        }
     }
 
     /// Содержимое карточки: кейс, два наушника и их заряд.
     public class CardView : Grid
     {
-        readonly BudsArt art = new BudsArt { Height = 94, Margin = new Thickness(0, 12, 0, 4), Open = 0 };
+        readonly BudsArt art = new BudsArt { Height = 94, Margin = new Thickness(0, 12, 0, 4) };
         readonly Controller ctl;
         readonly TextBlock name, status;
         readonly Meter left = new Meter(17, 60), box = new Meter(17, 60), right = new Meter(17, 60);
         readonly bool lively;
-        bool playing, opened;
+        bool playing, opened, shut;
         DateTime since;
         public bool Fresh { get; private set; }     // свежий заряд уже показан
 
@@ -1079,23 +1152,42 @@ namespace PixelBuds
             Refresh();
         }
 
+        bool told;
+        /// Наушники на связи, но ещё не сказали, где они: раз кейс не слышно, значит, их уже достали.
+        Pose First(Pose p) { if (!told) { told = true; if (!p.Known) { p.LeftIn = p.RightIn = false; p.Known = true; } } return p; }
+
         public void Play() { playing = true; Refresh(); }
+
+        /// Кейс закрыли: опускаем крышку. Возвращает false, если закрывать нечего — наушники не в кейсе.
+        public bool Shut()
+        {
+            var p = art.Pose;
+            if (!opened || !p.LeftIn && !p.RightIn) return false;
+            shut = true;
+            status.Text = L.T("Кейс закрыт", "Case closed");
+            p.Lid = false; p.Known = true; p.Brief = true;
+            lock (ctl.State) p.Led = Pose.Shut(ctl.State);
+            art.Show(p, lively);
+            return true;
+        }
 
         public void Refresh()
         {
+            if (shut) return;
             bool on = ctl.Link == Link.Connected, here = on || ctl.Here || ctl.CaseOpen;
             name.Text = ctl.Name;
             status.Text = on ? L.T("Подключены", "Connected") : ctl.Link == Link.Disconnected && !here && !ctl.KeyLost ? L.T("Откройте кейс рядом с компьютером", "Open the case near your PC") : Flyout.StatusText(ctl);
-            // Пока наушников нет, кейс на рисунке закрыт. Появились — крышка открывается, наушники расходятся по сторонам.
+            // Пока наушников нет, кейс на рисунке закрыт. Появились — крышка открывается, и дальше рисунок повторяет то, что происходит на самом деле.
             left.Visibility = box.Visibility = right.Visibility = here ? Visibility.Visible : Visibility.Hidden;
+            if (!opened) art.Show(new Pose { LeftIn = true, RightIn = true, Known = true }, false);
             if (!here) return;
-            if (!opened && (playing || !lively))
+            bool now = !opened && (playing || !lively);
+            if (now)
             {
                 opened = true;
                 since = DateTime.UtcNow;
-                if (lively) art.BeginAnimation(BudsArt.OpenProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(1050)) { BeginTime = TimeSpan.FromMilliseconds(180) });
-                else art.Open = 1;
             }
+            if (opened) { art.Places = true; art.Show(First(Pose.Of(ctl, true)), lively, now ? 330 : 0); }     // сначала карточка выедет
             bool l, r;
             lock (ctl.State)
             {
@@ -1122,6 +1214,7 @@ namespace PixelBuds
         DateTime until;
         bool queued, told;
         public bool Leaving { get; private set; }
+        public bool Shutting { get; private set; }      // кейс закрыли, карточка досматривает это и уходит
 
         public ConnectCard(Controller c, Action open)
         {
@@ -1170,6 +1263,18 @@ namespace PixelBuds
 
         /// Показывать ещё не меньше стольких секунд.
         public void Keep(double seconds) { var t = DateTime.UtcNow.AddSeconds(seconds); if (t > until) until = t; }
+
+        /// Кейс закрыли или связь пропала. Если наушники внутри, сначала показываем, как опускается крышка.
+        public void Shut()
+        {
+            if (Leaving || Shutting) return;
+            if (!view.Shut()) { Leave(); return; }
+            Shutting = true;
+            timer.Stop();
+            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.6) };
+            t.Tick += (s, e) => { t.Stop(); Leave(); };
+            t.Start();
+        }
 
         public void Leave()
         {

@@ -15,7 +15,7 @@ $work = Join-Path ([IO.Path]::GetTempPath()) "store-$([Guid]::NewGuid())"
 $box = "$work\box"
 New-Item -ItemType Directory $box | Out-Null
 try {
-    & "$PSScriptRoot\..\build.ps1" -Out "$box\PixelBuds.exe" -Name $id.DisplayName
+    & "$PSScriptRoot\..\build.ps1" -Out "$box\PixelBuds.exe" -Name $id.DisplayName -Store
     $p = Start-Process "$box\PixelBuds.exe" -ArgumentList '--logos', "`"$box\Images`"" -PassThru -Wait
     if ($p.ExitCode -ne 0) { throw 'Логотипы не нарисованы' }
     Copy-Item "$PSScriptRoot\Strings" $box -Recurse

@@ -1,4 +1,4 @@
-// Версия из Microsoft Store. Программа та же, но установлена пакетом: Windows сама хранит её данные и ведает автозапуском.
+// Версия из Microsoft Store. Установлена пакетом: Windows сама хранит её данные, обновляет её и ведает автозапуском. Собирается с ключом STORE, без выхода в интернет.
 using System;
 using System.Runtime.InteropServices;
 using System.Text;

@@ -31,7 +31,7 @@ public static class Packaged { public static int Start(string app, string line) 
 }
 else { $start = { param($line) if ($line) { (Start-Process "$root\PixelBuds.exe" $line -PassThru).Id } else { (Start-Process "$root\PixelBuds.exe" -PassThru).Id } } }
 
-$parts = 1..4 + 6..9        # пятому разделу нужен Bluetooth, а на GitHub его нет
+$parts = 1..4 + 6..11        # пятому разделу нужен Bluetooth, а на GitHub его нет
 foreach ($n in $parts) { & $start "--selftest `"$dir\$n.txt`" $n" | Out-Null }
 $end = (Get-Date).AddMinutes(4)
 while (($parts | Where-Object { -not (Test-Path "$dir\$_.txt") }) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 500 }
@@ -55,12 +55,24 @@ function Find-Text([string]$Name) {
     $mine = $desk.FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ProcessIdProperty), $app))
     throw "На экране нет «$Name», есть: $(($mine | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join ' | ')"
 }
-function Push-Row([string]$Name) { (Find-Text $Name).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); "нажал: $Name" }
+function Push-Row([string]$Name) {
+    # Только то, что нажимается: так же, как кнопка, может называться чужое окно.
+    $a = [Windows.Automation.AutomationElement]
+    $what = New-Object Windows.Automation.AndCondition (New-Object Windows.Automation.PropertyCondition $a::NameProperty, $Name), (New-Object Windows.Automation.PropertyCondition $a::IsInvokePatternAvailableProperty, $true), (New-Object Windows.Automation.PropertyCondition $a::IsEnabledProperty, $true)
+    foreach ($try in 1..40) {
+        $e = $desk.FindFirst('Descendants', $what)
+        if ($e) { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); "нажал: $Name"; return }
+        Start-Sleep -Milliseconds 250
+    }
+    Find-Text $Name | Out-Null      # расскажет, что на экране есть
+    throw "«$Name» не нажимается"
+}
 $log = if ($Package) { "$env:LOCALAPPDATA\Packages\$family\LocalState\log.txt" } else { "$env:LOCALAPPDATA\PixelBudsPC\log.txt" }
 Remove-Item $log
 Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
 $app = & $start ''
 try {
+    if (-not $Package) { Push-Row "Don’t install" }        # при первом запуске программа спрашивает, установить ли её
     Push-Row 'PC connection'
     Push-Row 'See a demo'
     "на экране: $((Find-Text 'Demo: no earbuds connected').Current.Name)"
@@ -79,7 +91,7 @@ $on = if ($Package) {
 } else { (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).PSObject.Properties.Value -contains "`"$root\PixelBuds.exe`" --tray" }
 if (-not $on) { throw 'Автозапуск не включился' }
 'автозапуск включён'
-if (-not $Package) { return }
+if (-not $Package) { & "$PSScriptRoot\install.ps1"; return }
 
 # Та же проверка, что в самом магазине: Windows App Certification Kit.
 Get-AppxPackage $id.Name | Remove-AppxPackage

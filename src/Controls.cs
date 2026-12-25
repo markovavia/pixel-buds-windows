@@ -593,20 +593,15 @@ namespace PixelBuds
     }
 
     /// Рисованные наушники и кейс.
-    public class BudsArt : FrameworkElement
+    public class BudsArt : Motion
     {
-        public bool LeftDim, RightDim, CaseDim;
-
-        /// Открытие кейса: 0 — закрыт, наушники внутри; 1 — открыт, наушники по сторонам. Меньше нуля — кейс просто закрыт.
-        public static readonly DependencyProperty OpenProperty = DependencyProperty.Register("Open", typeof(double), typeof(BudsArt),
-            new FrameworkPropertyMetadata(-1.0, FrameworkPropertyMetadataOptions.AffectsRender));
-        public double Open { get { return (double)GetValue(OpenProperty); } set { SetValue(OpenProperty, value); } }
+        public bool LeftDim, RightDim, CaseDim, Places;     // Places — показывать места наушников, пока те в кейсе
 
         /// Одно устройство в круге с центром c: -1 — левый наушник, 0 — кейс, 1 — правый.
         internal static void Device(DrawingContext dc, int side, Point c, double s, bool dim)
         {
             // У наушника насадка выступает вбок, поэтому центр рисунка не совпадает с центром корпуса.
-            if (side == 0) Draw(dc, c.X, c.Y, s, dim, () => Case(dc));
+            if (side == 0) Draw(dc, c.X, c.Y, s, dim, () => { Case(dc); Lit(dc, 5, 0, Colors.White); });
             else Draw(dc, c.X + side * 4 * s, c.Y + 2 * s, s, dim, () => Bud(dc, side > 0));
         }
 
@@ -614,22 +609,48 @@ namespace PixelBuds
 
         protected override void OnRender(DrawingContext dc)
         {
-            double w = ActualWidth, h = ActualHeight, s = Math.Min(h / 100, w / 330);
-            if (Open >= 0)
+            double w = ActualWidth, h = ActualHeight, s = Math.Min(h / 100, w / 330), side = w / 3 / s, sag = 7 * Lid;
+            // Наушник поднимается из гнезда и уходит в сторону. y — от середины рисунка.
+            Action<bool, double> bud = (right, up) =>
             {
-                double lid = Phase(Open, 0, 0.5), fly = Phase(Open, 0.26, 1), side = w / 3 / s;
-                Draw(dc, w / 2, h / 2, s, CaseDim, () => OpenCase(dc, lid, () =>
-                {
-                    // Наушники поднимаются из гнёзд и расходятся по сторонам.
-                    double x = Curve(17, 46, side, fly), y = Curve(-13, -62, -7, fly), size = 0.46 + 0.54 * fly;
-                    Draw(dc, -x, y, size, LeftDim, () => Bud(dc, false));
-                    Draw(dc, x, y, size, RightDim, () => Bud(dc, true));
-                }));
-                return;
+                double t = right ? Right : Left, x = Curve(17, 46, side, t), y = Curve(sag - 13, -55, 0, t);
+                Draw(dc, right ? x : -x, y - up, 0.46 + 0.54 * t, right ? RightDim : LeftDim, () => Bud(dc, right));
+            };
+            dc.PushTransform(new MatrixTransform(s, 0, 0, s, w / 2, h / 2));
+            // Пока наушник в кейсе, на его месте остаётся тень: заряд под ней — его.
+            foreach (bool right in new[] { false, true })
+            {
+                double t = right ? Right : Left;
+                if (!Places || t >= 1) continue;
+                bool r = right;
+                dc.PushOpacity(0.16 * (1 - Math.Max(0, t)));
+                Draw(dc, right ? side : -side, 0, 1, false, () => Bud(dc, r));
+                dc.Pop();
             }
-            Draw(dc, w / 6, h / 2, s, LeftDim, () => Bud(dc, false));
-            Draw(dc, w / 2, h / 2, s, CaseDim, () => Case(dc));
-            Draw(dc, w * 5 / 6, h / 2, s, RightDim, () => Bud(dc, true));
+            dc.PushTransform(new TranslateTransform(0, Bob));
+            dc.PushOpacity(CaseDim ? 0.35 : 1);
+            OpenCase(dc, Lid, Light, Lamp, () => { if (Left < 0.5) bud(false, sag); if (Right < 0.5) bud(true, sag); });
+            dc.Pop(); dc.Pop();
+            if (Left >= 0.5) bud(false, 0);
+            if (Right >= 0.5) bud(true, 0);
+            dc.Pop();
+        }
+
+        /// Кейс в кольце заряда. Наушник, который достали, поднимается и тает: дальше его видно в своём кольце.
+        internal static void Case(DrawingContext dc, Point c, double s, bool dim, double lid, double left, double right, double light, Color lamp, double bob)
+        {
+            Draw(dc, c.X, c.Y - 2 * s * lid + bob * s, s, dim, () => OpenCase(dc, lid, light, lamp, () =>
+            {
+                foreach (bool r in new[] { false, true })
+                {
+                    double t = r ? right : left;
+                    bool mirror = r;
+                    if (t > 0.6) continue;
+                    dc.PushOpacity(1 - Math.Max(0, t) / 0.6);
+                    Draw(dc, r ? 17 : -17, -13 - 50 * t, 0.46, false, () => Bud(dc, mirror));
+                    dc.Pop();
+                }
+            }));
         }
 
         static void Draw(DrawingContext dc, double x, double y, double s, bool dim, Action a)
@@ -673,8 +694,6 @@ namespace PixelBuds
             if (mirror) dc.Pop();
         }
 
-        /// Доля отрезка [from, to], пройденная к моменту t, с плавным началом и концом.
-        static double Phase(double t, double from, double to) { t = Math.Max(0, Math.Min(1, (t - from) / (to - from))); return t * t * (3 - 2 * t); }
         static double Curve(double a, double b, double c, double t) { return (1 - t) * (1 - t) * a + 2 * (1 - t) * t * b + t * t * c; }
 
         static readonly Color shellColor = Color.FromRgb(0xF1, 0xEF, 0xEA);
@@ -684,9 +703,9 @@ namespace PixelBuds
         static readonly Geometry lidShape = Frozen(Geometry.Combine(body, new RectangleGeometry(new Rect(-60, -60, 120, 50)), GeometryCombineMode.Intersect, new TranslateTransform(0, 10)));
 
         /// Кейс с крышкой, откинутой на долю k. Крышка вращается вокруг задней кромки, взгляд чуть сверху.
-        static void OpenCase(DrawingContext dc, double k, Action buds)
+        static void OpenCase(DrawingContext dc, double k, double light, Color lamp, Action buds)
         {
-            if (k <= 0) { Case(dc); return; }
+            if (k <= 0) { Case(dc); Lit(dc, 5, light, lamp); return; }
             const double seam = -10, depth = 20, dome = 29, tilt = 0.18;
             double angle = k * (Math.PI / 2 + tilt) - tilt, half = depth * Math.Sin(angle);
             double cy = seam - depth * Math.Sin(tilt) - half, lip = 3.5 + 3.5 * k;
@@ -718,8 +737,27 @@ namespace PixelBuds
             dc.DrawGeometry(Ball(shellColor), edge, body);
             dc.Pop();
             dc.DrawGeometry(null, new Pen(new SolidColorBrush(Mix(shellColor, Colors.White, 0.7)), 2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, Geometry.Parse("M -47.8,-10" + rim));
-            dc.DrawEllipse(Brushes.White, new Pen(new SolidColorBrush(Color.FromArgb(70, 0, 0, 0)), 0.8), new Point(0, 5 + 4 * k), 2.4, 2.4);
+            Lit(dc, 5 + 4 * k, light, lamp);
             dc.Pop();
+        }
+
+        /// Индикатор на передней стенке. Погасший — серая точка, горящий — светлое пятно с ореолом.
+        static void Lit(DrawingContext dc, double y, double light, Color lamp)
+        {
+            light = Math.Max(0, Math.Min(1, light));
+            var at = new Point(0, y);
+            Action<Color, double, double> glow = (c, power, radius) =>
+            {
+                var b = new RadialGradientBrush();
+                b.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(255 * power), c.R, c.G, c.B), 0.25));
+                b.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(110 * power), c.R, c.G, c.B), 0.55));
+                b.GradientStops.Add(new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 1));
+                dc.DrawEllipse(b, null, at, radius, radius);
+            };
+            // Белый свет на белом кейсе не виден, поэтому вокруг него корпус темнее.
+            if (light > 0 && lamp == Colors.White) glow(Color.FromRgb(0x4A, 0x46, 0x40), 0.5 * light, 17);
+            if (light > 0) glow(lamp, 0.9 * light, lamp == Colors.White ? 10 : 14);
+            dc.DrawEllipse(new SolidColorBrush(Mix(Color.FromRgb(0x9A, 0x96, 0x8E), lamp, light)), null, at, 3.2, 3.2);
         }
 
         static string N(double v) { return v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture); }
@@ -731,7 +769,6 @@ namespace PixelBuds
             dc.DrawGeometry(Ball(c), new Pen(new SolidColorBrush(Color.FromArgb(36, 0, 0, 0)), 1), body);
             var seam = Geometry.Parse("M -48,-10 C -30,-6.5 30,-6.5 48,-10");
             dc.DrawGeometry(null, new Pen(new SolidColorBrush(Color.FromArgb(120, 95, 92, 86)), 1.6), seam);
-            dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(0xFF, 0xFF, 0xFF)), new Pen(new SolidColorBrush(Color.FromArgb(70, 0, 0, 0)), 0.8), new Point(0, 5), 2.4, 2.4);
         }
     }
 
@@ -769,7 +806,7 @@ namespace PixelBuds
     }
 
     /// Кольцо заряда с рисунком наушника или кейса внутри.
-    public class Ring : FrameworkElement
+    public class Ring : Motion
     {
         public const double Size = 96;
         const double line = 6, radius = (Size - line) / 2, clear = (line + 4) / radius * 180 / Math.PI;      // между концами дуг просвет в 4 точки
@@ -812,7 +849,16 @@ namespace PixelBuds
                 Arc(dc, low ? Theme.Error : Theme.Primary, gate, Math.Max(gate + 1, Math.Min(360 - gate, to)));
                 dc.Pop();
             }
-            BudsArt.Device(dc, side, new Point(Size / 2, Size / 2), side == 0 ? 0.58 : 0.62, absent);
+            var mid = new Point(Size / 2, Size / 2);
+            if (side == 0) BudsArt.Case(dc, mid, 0.58, absent, Lid, Left, Right, Light, Lamp, Bob);
+            else
+            {
+                // В кейсе наушник меньше и бледнее, а на пути туда и обратно подпрыгивает.
+                double t = side < 0 ? Left : Right;
+                dc.PushOpacity(absent ? 1 : 0.55 + 0.45 * Math.Max(0, Math.Min(1, t)));
+                BudsArt.Device(dc, side, new Point(mid.X, mid.Y - 9 * Math.Sin(Math.PI * t)), 0.62 * (0.8 + 0.2 * t), absent);
+                dc.Pop();
+            }
             if (!charging) return;
             var top = new Point(Size / 2, line / 2);
             dc.DrawEllipse(Theme.Primary, null, top, 11, 11);

@@ -39,6 +39,10 @@ namespace PixelBuds
         public event Action Appeared = delegate { };            // открыли кейс или достали наушники: пора показать карточку
         public event Action Vanished = delegate { };            // кейс закрыли или связь пропала
 
+        public event Action Moved = delegate { };               // наушник достали из кейса или вернули в него
+        public DateTime MovedAt { get; private set; }           // когда это было: крышка в этот миг точно открыта
+        public const double Lifted = 4;                         // и сколько секунд после этого считать её открытой
+
         volatile MaestroClient client;
         FakeBuds fake;              // симулятор вместо наушников
         ulong clientAddress;
@@ -388,7 +392,7 @@ namespace PixelBuds
                 var io = await Task.Run(() => Demo ? (IDuplex)(fake = new FakeBuds(fake)) : new RfcommLink(dev.Address, RfcommLink.Maestro)).ConfigureAwait(false);
                 var st = Carry(State);
                 c = new MaestroClient(io, st);
-                bool read = false;
+                bool read = false, placed = false, left = false, right = false;
                 c.Changed += () =>
                 {
                     if (!read && st.HasRuntime)
@@ -400,6 +404,20 @@ namespace PixelBuds
                         Log.Write("Заряд прочитан" + (ms < 60000 ? " через " + (int)ms + " мс: " : ": ") + s);     // позже минуты «через» уже ни о чём не говорит
                     }
                     CheckBattery();
+                    if (st.HasRuntime)
+                    {
+                        bool l, r;
+                        lock (st) { l = st.LeftInCase; r = st.RightInCase; }
+                        bool moved = placed && (l != left || r != right);
+                        placed = true; left = l; right = r;
+                        if (moved)
+                        {
+                            MovedAt = DateTime.UtcNow;
+                            Log.Write("Наушники: левый " + (l ? "в кейсе" : "снаружи") + ", правый " + (r ? "в кейсе" : "снаружи"));
+                            Moved();
+                            Task.Delay(TimeSpan.FromSeconds(Lifted + 0.1)).ContinueWith(x => Changed());
+                        }
+                    }
                     Changed();
                 };
                 c.Closed += () => OnClosed(c);

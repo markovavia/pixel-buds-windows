@@ -66,6 +66,8 @@ namespace PixelBuds
             run("Правила вёрстки", Design);
             run("Правила вёрстки, английский язык", () => { L.Use("en"); try { Design(); } finally { L.Use("ru"); } });
             run("Microsoft Store", FromStore);
+            run("Установка и обновление", Installing);
+            run("Кейс и индикатор", Moves);
             log.AppendLine(fail == 0 ? "ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ: " + count : "ОШИБОК: " + fail + " из " + count);
             File.WriteAllText(file, log.ToString(), Encoding.UTF8);
             return fail;
@@ -184,8 +186,7 @@ namespace PixelBuds
 
             // Быстрые нажатия и уход со страницы: сигнал не должен остаться включённым.
             ctl.Ring(true, false); ctl.Ring(true, true);
-            SpinWait.SpinUntil(() => FakeRinger.Ringing == 3, 2000);
-            Check("звонят оба", FakeRinger.Ringing == 3 && ctl.RingLeft && ctl.RingRight);
+            Check("звонят оба", SpinWait.SpinUntil(() => FakeRinger.Ringing == 3 && ctl.RingLeft && ctl.RingRight, 2000));     // ответы приходят чуть позже команд
             ctl.StopRing().Wait(3000);
             Check("звонок остановлен", FakeRinger.Ringing == 0 && !ctl.RingLeft);
             ctl.Ring(true, false); ctl.StopRing().Wait(3000); Thread.Sleep(100);
@@ -446,6 +447,144 @@ namespace PixelBuds
             Autostart.Enabled = false;
             Check("пакет: автозапуск выключается", !Autostart.Enabled);
             Autostart.Enabled = was;
+        }
+
+        /// Рисунок повторяет то, что происходит с настоящим кейсом.
+        static void Moves()
+        {
+            Theme.NoAnim = true;
+            Pump.Attach();
+            Theme.Apply(Skin.All[0], false);
+            var c = new Controller(new Config(false), true);
+            c.Preview(Link.Disconnected);
+            var p = Pose.Of(c);
+            Check("наушников нет: кейс закрыт, индикатор просто погаснет", !p.Lid && p.Brief && !p.LeftIn && !p.RightIn);
+            c.Preview(Link.Disconnected, false, false, true);
+            p = Pose.Of(c);
+            Check("кейс открыли: наушники внутри, индикатор «дышит» белым", p.Lid && p.LeftIn && p.RightIn && p.Led == Led.WhiteBreath);
+            int moved = 0;
+            c.Moved += () => moved++;
+            c.Start();
+            Check("наушники ответили", Pump.Until(() => c.Ready && c.State.RightInCase) && moved == 0);
+
+            Action<string, Action, Func<Pose, bool>> step = (name, act, ok) => { act(); Check(name, Pump.Until(() => ok(Pose.Of(c)), 2000)); };
+            var b = FakeBuds.Last;
+            step("достали правый: оба снаружи, индикатор погас", () => b.Place(false, false), x => x.Lid && !x.LeftIn && !x.RightIn && x.Led == Led.Off);
+            Check("перенос замечен", Pump.Until(() => moved == 1, 1000));
+            step("вернули левый", () => b.Place(true, false), x => x.LeftIn && !x.RightIn && x.Led == Led.WhiteBreath);
+            step("заряд кейса меньше 20%: медленно мигает оранжевым", () => b.Place(true, true, 19), x => x.Led == Led.OrangeBlink);
+            step("ровно 20% — ещё белый", () => b.Place(true, true, 20), x => x.Led == Led.WhiteBreath);
+            step("наушники заряжены полностью: горит ровно", () => b.Battery(100, 100, false, true), x => x.LeftIn && x.RightIn && x.Led == Led.White);
+
+            Func<int, bool, Led> shut = (level, plugged) => { var st = new BudsState(); st.Case.Level = level; st.Case.Charging = plugged; return Pose.Shut(st); };
+            Check("кейс закрыт: белый, а меньше 20% — оранжевый", shut(64, false) == Led.White && shut(19, false) == Led.Orange && shut(-1, false) == Led.White);
+            Check("кейс закрыт и заряжается: «дышит», а полный горит ровно", shut(64, true) == Led.WhiteBreath && shut(10, true) == Led.OrangeBreath && shut(100, true) == Led.White);
+
+            b.Place(true, true);
+            Pump.Until(() => c.State.Left.Level == 86);
+            var card = new CardView(c, () => { });
+            Check("карточка: кейс закрыли с наушниками внутри", card.Shut() && Visible(card).Contains("Кейс закрыт"));
+            card.Refresh();
+            Check("карточка: новости не открывают закрытый кейс", Visible(card).Contains("Кейс закрыт"));
+            b.Place(false, false);
+            Pump.Until(() => !c.State.LeftInCase && !c.State.RightInCase);
+            Check("карточка: наушники снаружи — закрывать нечего", !new CardView(c, () => { }).Shut());
+
+            var m = new Motion();
+            m.Show(new Pose { Lid = true, LeftIn = true, RightIn = true, Known = true, Led = Led.WhiteBreath }, false);
+            m.Show(new Pose { Lid = true }, false);
+            Check("где наушники, неизвестно: рисунок остаётся прежним", m.Left == 0 && m.Right == 0 && m.Lid == 1);
+            c.Stop();
+        }
+
+        static byte[] Bytes(string s) { return Encoding.UTF8.GetBytes(s); }
+
+        /// Ответ GitHub о последнем выпуске, только нужные поля.
+        internal static byte[] Reply(string tag, byte[] file, string url = "https://github.com/x/PixelBuds.exe", bool sum = true)
+        {
+            string sha;
+            using (var h = System.Security.Cryptography.SHA256.Create()) sha = Hex(h.ComputeHash(file));
+            return Bytes("{\"tag_name\":\"" + tag + "\",\"assets\":[{\"name\":\"THIRD-PARTY-NOTICES.md\",\"browser_download_url\":\"https://github.com/x/y\"},{\"name\":\"PixelBuds.exe\",\"browser_download_url\":\"" + url + "\"" + (sum ? ",\"digest\":\"sha256:" + sha + "\"" : "") + "}]}");
+        }
+
+        static void Installing()
+        {
+            // Ставим не по-настоящему: во временную папку и в отдельный раздел реестра.
+            string dir = Path.Combine(Path.GetTempPath(), "PixelBuds-test-" + Guid.NewGuid().ToString("N")), key = @"Software\PixelBudsPC.test-" + Guid.NewGuid().ToString("N");
+            Func<string, object> reg = name => Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\" + key, name, null);
+            try
+            {
+                var s = new Setup(Path.Combine(dir, "app"), Path.Combine(dir, "menu"), key);
+                Check("установка: сначала не установлена", !s.Installed && !s.Here);
+                s.Install(Setup.Me);
+                string link = Directory.GetFiles(Path.Combine(dir, "menu"))[0];
+                Check("установка: файл на месте и такой же", s.Installed && File.ReadAllBytes(s.Exe).SequenceEqual(File.ReadAllBytes(Setup.Me)));
+                Check("установка: ярлык ведёт на установленный файл", Path.GetFileNameWithoutExtension(link) == Setup.Name && string.Equals(Path.GetFileName(Shortcut.Target(link)), "PixelBuds.exe"));
+                Check("установка: есть в списке программ", (string)reg("DisplayVersion") == Setup.Version.ToString() && ((string)reg("UninstallString")).EndsWith("--uninstall") && (int)reg("EstimatedSize") > 100);
+                s.Install(Setup.Me);
+                Check("установка: поверх прежней", s.Installed && !File.Exists(s.Exe + ".new"));
+
+                byte[] me = File.ReadAllBytes(Setup.Me);
+                bool ran = false;
+                Updater.Swap(s.Exe, me, Setup.Version, () => ran = true);
+                Check("обновление: новый файл на месте, прежний отложен", ran && s.Installed && File.Exists(s.Exe + ".old"));
+                bool threw = false;
+                try { Updater.Swap(s.Exe, me, new Version(9, 9, 9), () => { }); } catch (InvalidDataException) { threw = true; }
+                Check("обновление: файл с другой версией не ставится", threw && s.Installed && !File.Exists(s.Exe + ".new"));
+                threw = false;
+                File.AppendAllText(s.Exe, "метка");
+                long mark = new FileInfo(s.Exe).Length;
+                try { Updater.Swap(s.Exe, me, Setup.Version, () => { throw new InvalidOperationException(); }); } catch (InvalidOperationException) { threw = true; }
+                Check("обновление: новый не запустился — вернулся прежний", threw && new FileInfo(s.Exe).Length == mark);
+                s.Remove();
+                Check("удаление: не осталось ничего", !Directory.Exists(Path.Combine(dir, "app")) && !File.Exists(link) && reg("DisplayName") == null);
+            }
+            finally
+            {
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+                Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key, false);
+            }
+
+            var file = Bytes("новая программа");
+            var cfg = new Config(false);
+            var asked = new List<string>();
+            byte[] says = Reply("v1.2.0", file), gives = file;
+            bool offline = false;
+            var u = new Updater(cfg, url => { asked.Add(url); if (offline) throw new System.Net.WebException("нет сети"); return asked.Last().EndsWith("latest") ? says : gives; }, new Version(1, 1, 0));
+            var news = new List<Version>(); Release put = null;
+            u.News += news.Add; u.Apply = (b, r) => put = r;
+            var now = DateTime.UtcNow;
+            Check("обновления: ни разу не проверяли — пора", u.Due(now) && u.Last == null);
+            u.Check(false).Wait();
+            Check("обновления: нашлась новая версия, сказали один раз", u.State == Upd.Available && u.Found.Version == new Version(1, 2, 0) && news.Count == 1);
+            Check("обновления: следующая проверка через сутки", !u.Due(now.AddHours(23)) && u.Due(now.AddHours(25)) && u.Due(now.AddDays(-3)));
+            u.Check(false).Wait();
+            Check("обновления: о той же версии больше не напоминаем", news.Count == 1);
+            gives = Bytes("подмена"); u.Install().Wait();
+            Check("обновления: файл с чужой суммой не ставится", put == null && u.State == Upd.Available && u.Error != null);
+            gives = file; u.Install().Wait();
+            Check("обновления: скачали, сверили, поставили", put != null && put.Version == new Version(1, 2, 0) && asked.Last() == "https://github.com/x/PixelBuds.exe");
+
+            u = new Updater(cfg, url => says, new Version(1, 2, 0)); u.Check(true).Wait();
+            Check("обновления: такая же версия не новее", u.State == Upd.Latest && u.Found == null);
+            u = new Updater(cfg, url => says, new Version(1, 10, 0)); u.Check(true).Wait();
+            Check("обновления: 1.10 новее, чем 1.2", u.State == Upd.Latest);
+            u = new Updater(cfg, url => { throw new System.Net.WebException("нет сети"); }); u.Check(true).Wait();
+            Check("обновления: без сети — понятный ответ и повтор через час", u.State == Upd.Idle && u.Error() != "" && !u.Due(DateTime.UtcNow.AddMinutes(30)));
+            cfg.Set("update", false);
+            Check("обновления: выключили — сами не ищем", !u.Due(now.AddDays(9)));
+            Check("обновления: без контрольной суммы или файла не предлагаем", Release.Parse(Encoding.UTF8.GetString(Reply("v2.0.0", file, "https://github.com/x", false))) == null && Release.Parse("{\"tag_name\":\"v2.0.0\",\"assets\":[]}") == null && Release.Parse("[]") == null);
+        }
+
+        /// Окно с обновлением и вопросом об установке. found — версия, которая вышла.
+        internal static Flyout Fresh(Controller c, string found, bool ask)
+        {
+            var u = new Updater(c.Config, url => Reply(found, new byte[0]));
+            if (found != null) u.Check(true).Wait();
+            c.Config.Set("place", ask ? "ask" : "here");
+            var f = new Flyout(c) { ShowSample = () => { } };
+            f.Attach(u, () => false);
+            return f;
         }
 
         internal static IEnumerable<Morph> Buttons(object o)
@@ -765,6 +904,22 @@ namespace PixelBuds
                 }
                 f.Go("main");
             }
+            foreach (string found in new[] { null, "v11.12.13" })
+                foreach (bool ask in new[] { false, true })
+                    foreach (var c in new[] { live, lost })
+                    {
+                        var f = Fresh(c, found, ask);
+                        f.Height = 1032; f.Go("main");
+                        foreach (string page in new[] { "main", "more", "install" })
+                        {
+                            string where = page + ", обновление " + (found ?? "нет") + ", " + (ask ? "спрашиваем" : "ответили") + ", " + c.Link;
+                            f.Go(page); Pump.For(1); Lay(f, 1032); Rules(f, where, rule);
+                            if (page == "main") rule("главный экран на Full HD целиком, без прокрутки", f.scroll.Most < 0.5, where + " " + f.scroll.Most);
+                            Scrolls(f, page, 560, where, rule);
+                            f.Height = 1032;
+                        }
+                        f.Go("main");
+                    }
             var fit = new Flyout(live);
             fit.Height = 1032; fit.Go("main"); fit.Go("fit"); Lay(fit, 1032);
             Func<string, Morph> key = name => Buttons(fit.Content).FirstOrDefault(b => AutomationProperties.GetName(b) == name);
@@ -932,6 +1087,20 @@ namespace PixelBuds
             lost.Preview(Link.Disconnected, true);
             Shoot(lost, "porcelain", false, dir, "-KeyLost", "main", "link");
             Icons(Path.Combine(dir, "tray.png"));
+            foreach (bool ask in new[] { false, true })
+            {
+                Theme.Apply(Skin.All[0], ask);
+                var f = SelfTest.Fresh(live, ask ? null : "v1.1.0", ask); f.Height = tall;
+                f.Go("main");
+                foreach (string page in ask ? new[] { "install", "more" } : new[] { "main", "more", "install" })
+                {
+                    f.Go(page); Pump.For(40);
+                    if (page == "more") { f.Height = 1600; SelfTest.Lay(f, 1600); f.scroll.Jump(f.scroll.Most); }
+                    Save((FrameworkElement)f.Content, (int)f.Width, page == "more" ? 1600 : tall, Path.Combine(dir, "app-" + page + (ask ? "-ask" : "") + ".png"));
+                    f.Height = tall;
+                }
+                f.Go("main");
+            }
             Fitting(live, dir);
             live.Stop();
             return 0;
@@ -1071,10 +1240,18 @@ namespace PixelBuds
         /// Раскадровка: крышка кейса открывается, наушники выезжают.
         static void Frames(string file)
         {
-            var g = new System.Windows.Controls.Primitives.UniformGrid { Rows = 2, Background = Theme.Container };
-            foreach (double t in new[] { 0, 0.12, 0.25, 0.38, 0.5, 0.65, 0.8, 1 })
-                g.Children.Add(new BudsArt { Open = t, Width = 296, Height = 94, Margin = new Thickness(12, 34, 12, 14) });
-            Save(g, 1280, 290, file);
+            var g = new System.Windows.Controls.Primitives.UniformGrid { Columns = 4, Background = Theme.Container };
+            // Крышка, левый, правый, яркость, цвет.
+            foreach (var t in new[] { new[] { 0, 0, 0, 0.0, 0 }, new[] { 0.3, 0, 0, 0.3, 0 }, new[] { 0.7, 0, 0, 1.0, 0 }, new[] { 1, 0, 0, 1.0, 0 },
+                new[] { 1, 0.2, 0, 1.0, 0 }, new[] { 1, 0.45, 0, 0.5, 0 }, new[] { 1, 0.55, 0.3, 0.1, 0 }, new[] { 1, 1, 1, 0.0, 0 },
+                new[] { 1, 0, 1, 1.0, 1 }, new[] { 0.5, 0, 1, 0.5, 1 }, new[] { 0, 0, 1, 1.0, 1 }, new[] { 0, 0, 0, 1.0, 0 } })
+            {
+                var a = new BudsArt { Places = true, Width = 296, Height = 94, Margin = new Thickness(12, 34, 12, 14) };
+                a.Show(new Pose { Led = t[4] > 0 ? Led.Orange : Led.White }, false);
+                a.Lid = t[0]; a.Left = t[1]; a.Right = t[2]; a.Light = t[3];
+                g.Children.Add(a);
+            }
+            Save(g, 1280, 435, file);
         }
 
         /// Все встроенные значки крупно: видно, не испорчен ли чей-то контур.

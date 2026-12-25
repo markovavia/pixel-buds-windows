@@ -32,16 +32,21 @@ namespace PixelBuds
                 if (mode == "--logos") return Snapshots.Logos(target);
                 if (mode == "--diag") return Diag.Run(target);
             }
+            if (mode == "--uninstall") return Setup.Real.Uninstall(target == "--quiet");
+            string say = "";        // что сказать после установки или обновления
+            if (mode == "--after") { Setup.After(target); say = args.Length > 2 ? args[2] : ""; }
+            else if (mode == "" && !Store.Packaged && Setup.Real.TakeOver()) return 0;
             bool demo = mode == "--demo", quiet = mode == "--tray" || Store.Packaged && Store.AtLogon(), first;      // quiet — запустила Windows, а не человек
-            string name = demo ? "PixelBudsPC.demo" : "PixelBudsPC";
+            string name = Setup.Single + (demo ? ".demo" : "");
             using (var mutex = new Mutex(true, name, out first))
             using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, name + ".show"))
+            using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, name + ".quit"))
             {
                 if (!first) { if (!quiet) show.Set(); return 0; }       // уже запущено — просим открыть окно
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Write("Сбой: " + e.ExceptionObject);
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 app.DispatcherUnhandledException += (s, e) => { Log.Write("Ошибка интерфейса: " + e.Exception); e.Handled = true; };
-                tray = new Tray(app, new Controller(new Config(!demo), demo), show, !quiet);
+                tray = new Tray(app, new Controller(new Config(!demo), demo), show, quit, !quiet, say);
                 app.Run();
                 GC.KeepAlive(mutex);
                 return 0;
@@ -58,10 +63,12 @@ namespace PixelBuds
         Icon current;
         string drawn = "";
         ConnectCard card;
+        readonly Updater updates;       // null — обновляет магазин или это демо
+        readonly DispatcherTimer daily = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
 
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
 
-        public Tray(Application a, Controller c, EventWaitHandle show, bool open)
+        public Tray(Application a, Controller c, EventWaitHandle show, EventWaitHandle quit, bool open, string say)
         {
             app = a; ctl = c;
             ApplyLook(ctl.Config);
@@ -80,31 +87,81 @@ namespace PixelBuds
                 if (e.Button == Forms.MouseButtons.Left && (DateTime.UtcNow - fly.HiddenAt).TotalMilliseconds > 250) Open("щелчок по значку");
             };
             icon.BalloonTipClicked += (s, e) => Open("щелчок по уведомлению");
-            icon.ContextMenuStrip = Menu(ctl, () => Open("меню значка"), () => { icon.Visible = false; ctl.Stop(); app.Shutdown(); });
+            icon.ContextMenuStrip = Menu(ctl, () => Open("меню значка"), Exit);
             Update();
             icon.Visible = true;
 
             ctl.Changed += () => Ui(Update);
             ctl.Notice += m => Ui(() => icon.ShowBalloonTip(5000, ctl.Name, m, Forms.ToolTipIcon.None));
             ctl.Appeared += () => Ui(() => Card(false));
-            ctl.Vanished += () => Ui(() => { if (card != null) card.Leave(); });
+            ctl.Moved += () => Ui(() => Card(false));
+            ctl.Vanished += () => Ui(() => { if (card != null) card.Shut(); });
 
-            new Thread(() => { try { while (show.WaitOne()) Ui(() => Open("повторный запуск")); } catch (ObjectDisposedException) { } }) { IsBackground = true }.Start();
+            new Thread(() =>
+            {
+                try { while (WaitHandle.WaitAny(new WaitHandle[] { show, quit }) == 0) Ui(() => Open("повторный запуск")); }
+                catch (ObjectDisposedException) { return; }
+                Ui(Exit);       // нас меняют на другую версию или удаляют
+            }) { IsBackground = true }.Start();
 
             if (!ctl.Demo)
             {
                 try
                 {
                     // Первый запуск включает автозапуск; дальше только обновляем путь, если папку перенесли.
-                    if (ctl.Config.FirstRun) { Autostart.Enabled = true; ctl.Config.Set("auto", true); }
+                    if (ctl.Config.FirstRun)
+                    {
+                        Autostart.Enabled = true; ctl.Config.Set("auto", true);
+                        if (!Store.Packaged && !Setup.Real.Here) ctl.Config.Set("place", "ask");
+                    }
                     else if (!Store.Packaged && Autostart.Enabled) Autostart.Enabled = true;
                 }
                 catch (Exception e) { Log.Write("Автозапуск: " + e.Message); }
             }
-            Log.Write("Запуск" + (ctl.Demo ? " (демо)" : ""));
+            if (!ctl.Demo && !Store.Packaged)
+            {
+                try
+                {
+                    System.IO.File.Delete(Setup.Me + ".old");       // прежняя версия после обновления
+                    if (Setup.Real.Here) Setup.Real.Register();
+                }
+                catch (Exception e) { Log.Write("После обновления: " + e.Message); }
+                updates = new Updater(ctl.Config) { Apply = Replace };
+                updates.News += v => Ui(() => icon.ShowBalloonTip(5000, Setup.Name, L.T("Вышла версия {0}. Обновить программу можно в её окне.", "Version {0} is out. Open the app to update.", v), Forms.ToolTipIcon.None));
+                // Не на ходу: сначала наушники. Дальше раз в десять минут смотрим на часы, а в сеть ходим раз в сутки.
+                daily.Tick += (s, e) => { daily.Interval = TimeSpan.FromMinutes(10); if (updates.Due(DateTime.UtcNow)) updates.Check(false); };
+                daily.Start();
+                fly.Attach(updates, Install);
+            }
+            Log.Write("Запуск" + (ctl.Demo ? " (демо)" : ", версия " + Setup.Version));
             ctl.Start();
             // Большое окно само открывается, только пока наушники не сопряжены: без него их не подключить.
-            if (open) app.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => { if (ctl.Known) Card(true); else Open("наушники не сопряжены"); }));
+            if (open) app.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (say != "") { Open("после установки"); fly.Snack(say == "updated" ? L.T("Программа обновлена до версии {0}", "Updated to version {0}", Setup.Version) : L.T("Установлено. Программа есть в меню «Пуск»", "Installed. You’ll find the app in the Start menu")); }
+                else if (fly.Asking) Open("первый запуск");
+                else if (ctl.Known) Card(true);
+                else Open("наушники не сопряжены");
+            }));
+        }
+
+        void Exit() { icon.Visible = false; ctl.Stop(); app.Shutdown(); }
+
+        /// Ставит эту копию в постоянную папку и уступает ей место. Возвращает false, если не вышло.
+        bool Install()
+        {
+            try { Setup.Real.Install(Setup.Me); Setup.Restart(Setup.Real.Exe, "installed"); }
+            catch (Exception e) { Log.Write("Установка: " + e); return false; }
+            Log.Write("Установка: готово");
+            Exit();
+            return true;
+        }
+
+        /// Новая версия скачана: меняем файл, запускаем его и закрываемся.
+        void Replace(byte[] data, Release to)
+        {
+            Updater.Swap(Setup.Me, data, to.Version, () => Setup.Restart(Setup.Me, "updated"));
+            Ui(Exit);
         }
 
         void Ui(Action a) { app.Dispatcher.BeginInvoke(a); }
@@ -142,6 +199,7 @@ namespace PixelBuds
         /// byUser — программу запустили вручную: показываем, что она работает, даже если карточка выключена.
         void Card(bool byUser)
         {
+            if (card != null && card.Shutting) card.Close();
             if (card != null && !card.Leaving) { card.Keep(8); return; }
             string no = fly.IsVisible ? "открыто окно" : byUser ? null : !ctl.Config.Get("popup", true) ? "выключена в настройках" : Win.Busy() ? "игра или презентация на весь экран" : null;
             if (no != null) { Log.Write("Карточка не показана: " + no); return; }

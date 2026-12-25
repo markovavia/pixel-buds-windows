@@ -32,11 +32,21 @@ namespace PixelBuds
             .Msg(7, new Pb().Bool(1, true).Bool(2, false)).Done();
         bool quiet = true;
 
-        /// Присылает новый заряд; оба наушника вне кейса, поэтому кейс о себе не сообщает.
-        public void Battery(int left, int right, bool charging)
+        /// Присылает новый заряд. Пока оба наушника вне кейса, кейс о себе не сообщает.
+        public void Battery(int left, int right, bool charging, bool inside = false)
         {
             int st = charging ? 2 : 1;
-            runtime = new Pb().Msg(6, new Pb().Msg(2, new Pb().Var(1, left).Var(2, st)).Msg(3, new Pb().Var(1, right).Var(2, st))).Msg(7, new Pb()).Done();
+            runtime = new Pb().Msg(6, new Pb().Msg(2, new Pb().Var(1, left).Var(2, st)).Msg(3, new Pb().Var(1, right).Var(2, st))).Msg(7, new Pb().Bool(1, inside).Bool(2, inside)).Done();
+            Reply(Ch, "maestro_pw.Maestro", "SubscribeRuntimeInfo", RpcPacket.ServerStream, runtime);
+        }
+
+        /// Для тестов и показа: какие наушники в кейсе, заряд кейса и на проводе ли он.
+        public void Place(bool leftIn, bool rightIn, int box = 64, bool plugged = false)
+        {
+            var bat = new Pb();
+            if (leftIn || rightIn || plugged) bat.Msg(1, new Pb().Var(1, box).Var(2, plugged ? 2 : 1));
+            bat.Msg(2, new Pb().Var(1, 86).Var(2, leftIn ? 2 : 1)).Msg(3, new Pb().Var(1, 92).Var(2, rightIn ? 2 : 1));
+            runtime = new Pb().Msg(6, bat).Msg(7, new Pb().Bool(1, rightIn).Bool(2, leftIn)).Done();
             Reply(Ch, "maestro_pw.Maestro", "SubscribeRuntimeInfo", RpcPacket.ServerStream, runtime);
         }
 
