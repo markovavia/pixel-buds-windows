@@ -67,12 +67,19 @@ function Push-Row([string]$Name) {
     Find-Text $Name | Out-Null      # расскажет, что на экране есть
     throw "«$Name» не нажимается"
 }
+function Test-Startup { (Get-ItemProperty "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\$family\Autostart" -ErrorAction SilentlyContinue).State -eq 2 }
 $log = if ($Package) { "$env:LOCALAPPDATA\Packages\$family\LocalState\log.txt" } else { "$env:LOCALAPPDATA\PixelBudsPC\log.txt" }
 Remove-Item $log
 Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
 $app = & $start ''
 try {
-    if (-not $Package) { Push-Row "Don’t install" }        # при первом запуске программа спрашивает, установить ли её
+    # При первом запуске программа спрашивает: обычная — установить ли её, а из магазина — включить ли автозапуск.
+    if (-not $Package) { Push-Row "Don’t install" }
+    else {
+        Find-Text 'Turn on startup' | Out-Null
+        if (Test-Startup) { throw 'Автозапуск включился без спроса' }
+        Push-Row 'Turn on startup'
+    }
     Push-Row 'PC connection'
     Push-Row 'See a demo'
     "на экране: $((Find-Text 'Demo: no earbuds connected').Current.Name)"
@@ -86,9 +93,7 @@ try {
 }
 finally { Get-Content $log -Encoding UTF8 }
 Stop-Process -Id $app
-$on = if ($Package) {
-    (Get-ItemProperty "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\$family\Autostart").State -eq 2
-} else { (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).PSObject.Properties.Value -contains "`"$root\PixelBuds.exe`" --tray" }
+$on = if ($Package) { Test-Startup } else { (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).PSObject.Properties.Value -contains "`"$root\PixelBuds.exe`" --tray" }
 if (-not $on) { throw 'Автозапуск не включился' }
 'автозапуск включён'
 if (-not $Package) { & "$PSScriptRoot\install.ps1"; return }

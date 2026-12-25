@@ -920,6 +920,14 @@ namespace PixelBuds
                         }
                         f.Go("main");
                     }
+            lost.Config.Set("login", "ask");
+            var first = new Flyout(lost) { Height = 1032 };
+            first.Go("main"); first.Go(first.Question); Pump.For(1); Lay(first, 1032); Rules(first, "login", rule);
+            Scrolls(first, "login", 560, "login", rule);
+            var later = Buttons(first.Content).FirstOrDefault(b => AutomationProperties.GetName(b) == L.T("Не сейчас", "Not now"));
+            rule("автозапуск: спросили, отказ запомнили", first.Question == "login" && later != null, "вопрос");
+            if (later != null) later.Click();
+            rule("автозапуск: спросили, отказ запомнили", first.Question == null && lost.Config.Get("login", "") == "told", "ответ");
             var fit = new Flyout(live);
             fit.Height = 1032; fit.Go("main"); fit.Go("fit"); Lay(fit, 1032);
             Func<string, Morph> key = name => Buttons(fit.Content).FirstOrDefault(b => AutomationProperties.GetName(b) == name);
@@ -1099,6 +1107,14 @@ namespace PixelBuds
                     Save((FrameworkElement)f.Content, (int)f.Width, page == "more" ? 1600 : tall, Path.Combine(dir, "app-" + page + (ask ? "-ask" : "") + ".png"));
                     f.Height = tall;
                 }
+                f.Go("main");
+            }
+            foreach (bool dark in new[] { false, true })
+            {
+                Theme.Apply(Skin.All[0], dark);
+                var f = new Flyout(lost) { Height = tall };
+                f.Go("main"); f.Go("login"); Pump.For(40);
+                Save((FrameworkElement)f.Content, (int)f.Width, tall, Path.Combine(dir, "app-login" + (dark ? "-dark" : "") + ".png"));
                 f.Go("main");
             }
             Fitting(live, dir);

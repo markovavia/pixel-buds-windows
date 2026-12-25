@@ -70,8 +70,8 @@ namespace PixelBuds
         /// Окно узнаёт, как обновлять и устанавливать программу.
         public void Attach(Updater u, Func<bool> put) { updates = u; install = put; u.Changed += Queue; }
 
-        /// При первом запуске спрашиваем, установить ли программу. Пока не ответят, вопрос встречает в окне каждый раз.
-        public bool Asking { get { return install != null && ctl.Config.Get("place", "") == "ask"; } }
+        /// Страница с вопросом первого запуска: установить ли программу, а в версии из магазина — включить ли автозапуск. Пока не ответят, она встречает в окне каждый раз.
+        public string Question { get { return install != null && ctl.Config.Get("place", "") == "ask" ? "install" : ctl.Config.Get("login", "") == "ask" ? "login" : null; } }
 
         void Queue()
         {
@@ -96,7 +96,7 @@ namespace PixelBuds
             Height = wa.Height; Left = wa.Right - Width; Top = wa.Top;
             page = "main"; scroll = null;
             Go("main");
-            if (Asking) Go("install");
+            if (Question != null) Go(Question);
             Show(); Activate();
             slow.Start();
             if (Theme.Still) return;
@@ -145,7 +145,7 @@ namespace PixelBuds
 
         // --- Переходы ---
 
-        string Above(string p) { return p == "main" ? null : p == "eq" || p == "fit" ? "sound" : p == "install" && !Asking ? "more" : "main"; }
+        string Above(string p) { return p == "main" ? null : p == "eq" || p == "fit" ? "sound" : p == "install" && Question != p ? "more" : "main"; }
 
         /// На уровень выше. false — уже на главном экране.
         bool Back() { string up = Above(page); if (up != null) Go(up); return up != null; }
@@ -172,6 +172,7 @@ namespace PixelBuds
                 case "health": title = L.T("Здоровье слуха", "Hearing wellness"); Health(body); break;
                 case "link": title = L.T("Подключение к ПК", "PC connection"); LinkPage(body); break;
                 case "install": title = L.T("Установка", "Installation"); InstallPage(body); break;
+                case "login": title = L.T("Автозапуск", "Startup"); LoginPage(body); break;
                 case "more": title = L.T("Настройки", "Settings"); More(body); break;
                 default: Main(body); break;
             }
@@ -1103,11 +1104,30 @@ namespace PixelBuds
             Put(box, Ui.Text(Ui.Glue(L.T("Программа скопирует себя в постоянную папку и появится в меню «Пуск» и в списке установленных программ, откуда её можно удалить. Скачанный файл больше не понадобится.",
                 "The app will copy itself to a permanent folder and appear in the Start menu and in your list of installed apps, where you can uninstall it. You won’t need the downloaded file anymore.")), Typo.BodyMedium, Theme.OnVariant), 4);
             Put(box, Ui.Button(L.T("Установить", "Install"), true, () => { if (!install()) Snack(L.T("Не удалось установить", "Couldn’t install the app")); }, true), Dim.Pad);
-            bool ask = Asking;
+            bool ask = Question == "install";
             if (ask) Put(box, Ui.Button(L.T("Не устанавливать", "Don’t install"), false, () => { ctl.Config.Set("place", "here"); Go("main"); }, true), Dim.Gap);
             p.Children.Add(Card(box));
             if (ask) p.Children.Add(Note(L.T("Без установки программа работает так же, только не удаляйте и не переносите её файл. Установить можно и потом, в настройках.",
                 "The app works the same without installing, as long as you keep its file where it is. You can install it later in Settings.")));
+        }
+
+        void LoginPage(StackPanel p)
+        {
+            Action<bool> answer = yes =>
+            {
+                ctl.Config.Set("login", "told");
+                if (yes) Autostart.Enabled = true;
+                Go("main");
+                if (yes && !Autostart.Enabled) WindowsSettings("startupapps", L.T("Включите автозапуск в параметрах Windows", "Turn on startup in Windows Settings"));
+            };
+            var box = new StackPanel();
+            box.Children.Add(Ui.Text(L.T("Запускать вместе с Windows?", "Start with Windows?"), Typo.TitleMedium, Theme.OnSurface));
+            Put(box, Ui.Text(Ui.Glue(L.T("Приложение будет ждать в трее и заметит, когда вы откроете кейс. Без автозапуска его придётся каждый раз открывать самим.",
+                "The app will wait in the tray and notice when you open the case. Otherwise, you’ll need to open it yourself each time.")), Typo.BodyMedium, Theme.OnVariant), 4);
+            Put(box, Ui.Button(L.T("Включить автозапуск", "Turn on startup"), true, () => answer(true), true), Dim.Pad);
+            Put(box, Ui.Button(L.T("Не сейчас", "Not now"), false, () => answer(false), true), Dim.Gap);
+            p.Children.Add(Card(box));
+            p.Children.Add(Note(L.T("Изменить это можно в любой момент на странице «Подключение к ПК».", "You can change this anytime on the PC connection page.")));
         }
     }
 

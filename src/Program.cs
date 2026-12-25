@@ -109,9 +109,11 @@ namespace PixelBuds
                 try
                 {
                     // Первый запуск включает автозапуск; дальше только обновляем путь, если папку перенесли.
+                    // Магазин разрешает менять параметры Windows только с согласия (правило 10.2.8), поэтому там сначала спрашиваем.
                     if (ctl.Config.FirstRun)
                     {
-                        Autostart.Enabled = true; ctl.Config.Set("auto", true);
+                        ctl.Config.Set("auto", true);
+                        if (Store.Packaged) ctl.Config.Set("login", "ask"); else Autostart.Enabled = true;
                         if (!Store.Packaged && !Setup.Real.Here) ctl.Config.Set("place", "ask");
                     }
                     else if (!Store.Packaged && Autostart.Enabled) Autostart.Enabled = true;
@@ -139,7 +141,7 @@ namespace PixelBuds
             if (open) app.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
             {
                 if (say != "") { Open("после установки"); fly.Snack(say == "updated" ? L.T("Программа обновлена до версии {0}", "Updated to version {0}", Setup.Version) : L.T("Установлено. Программа есть в меню «Пуск»", "Installed. You’ll find the app in the Start menu")); }
-                else if (fly.Asking) Open("первый запуск");
+                else if (fly.Question != null) Open("первый запуск");
                 else if (ctl.Known) Card(true);
                 else Open("наушники не сопряжены");
             }));
