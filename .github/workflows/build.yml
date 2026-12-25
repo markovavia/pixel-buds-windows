@@ -1,0 +1,63 @@
+# Собирает и проверяет обе версии: обычный файл и пакет для Microsoft Store.
+# Метка вида v1.2.0 вдобавок готовит черновик выпуска. Опубликовать его может только человек.
+name: Сборка
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  build:
+    name: Собрать и проверить
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Собрать программу
+        run: .\build.ps1
+      - name: Сверить версию с меткой
+        if: github.ref_type == 'tag'
+        shell: pwsh       # старый PowerShell портит русские буквы в таких вставках
+        run: |
+          $v = (Get-Item PixelBuds.exe).VersionInfo.FileVersion
+          if ("v$v" -ne "$env:GITHUB_REF_NAME.0") { throw "Метка $env:GITHUB_REF_NAME, а в Program.cs версия $v" }
+      - name: Проверить программу
+        run: .\.github\check.ps1
+      - name: Собрать пакет для Microsoft Store
+        run: .\store\pack.ps1 -Out PixelBuds.msix
+      - name: Установить пакет и проверить
+        run: .\.github\check.ps1 -Package PixelBuds.msix
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: PixelBuds
+          path: PixelBuds.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Microsoft Store
+          path: PixelBuds.msix
+
+  release:
+    name: Подготовить выпуск
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: PixelBuds
+      - run: gh release create "$GITHUB_REF_NAME" --draft --title "${GITHUB_REF_NAME#v}" --notes-file .github/release.md PixelBuds.exe THIRD-PARTY-NOTICES.md
+        env:
+          GH_TOKEN: ${{ github.token }}
